@@ -190,9 +190,23 @@ export class SearchService {
       });
     }
 
+    // The high-sensitivity tier (core/high-sensitivity.ts): asked without
+    // auditing, once per matter, so a search can't log a denial per row.
+    // A restricted hit is simply absent, never counted.
+    const tierCache = new Map<string, boolean>();
+    const seesTier = (matterId: string): boolean => {
+      let ok = tierCache.get(matterId);
+      if (ok === undefined) {
+        ok = this.#accessControl.permits(actor, matterId, "high_sensitivity");
+        tierCache.set(matterId, ok);
+      }
+      return ok;
+    };
+
     /* --- work product: the drafted text itself --- */
     for (const wp of this.#workProducts.listAll()) {
       if (!canSee(wp.matterId, "case_file")) continue;
+      if (wp.highSensitivity && !seesTier(wp.matterId)) continue;
       const snapshot = wp.toSnapshot();
       const score = scoreText(wp.kind, phrase, words, 3) + scoreText(snapshot.content, phrase, words, 1);
       if (score === 0) continue;
@@ -210,6 +224,7 @@ export class SearchService {
     /* --- documents: file names only, see `notSearched` --- */
     for (const doc of this.#documents.listAll()) {
       if (!canSee(doc.matterId, "case_file")) continue;
+      if (doc.highSensitivity && !seesTier(doc.matterId)) continue;
       const score = scoreText(doc.fileName, phrase, words, 4);
       if (score === 0) continue;
       hits.push({

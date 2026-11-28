@@ -48,6 +48,7 @@ import { PayrollError } from "../core/payroll.js";
 import { TrustAccountingError, type TrustEntryType } from "../core/trust-ledger.js";
 import { EsignatureError } from "../core/esignature.js";
 import { ProtectiveOrderError } from "../core/protective-order.js";
+import { HighSensitivityError } from "../core/high-sensitivity.js";
 import type { ESignatureService } from "./esignature-service.js";
 import { INTAKE_SCENARIOS } from "./intake-scenarios.js";
 import { partyRoleFrom, type ClientCitizenship, type MatterStatus, type PartyRole } from "../core/matters.js";
@@ -411,6 +412,7 @@ function errorStatus(err: unknown): number {
   }
   if (err instanceof MatterClosingError) return 409;
   if (err instanceof ProtectiveOrderError) return 409;
+  if (err instanceof HighSensitivityError) return 409;
   if (err instanceof PayrollError) return 400;
   if (err instanceof TimeClockError) {
     // The error says which it is; "already clocked in" / "already posted"
@@ -2123,6 +2125,7 @@ async function handleDraftingRequest(
           ...(body["context"] && typeof body["context"] === "object" ? { context: body["context"] as Record<string, unknown> } : {}),
           ...(typeof body["deadlineDate"] === "string" && body["deadlineDate"] ? { deadlineDate: body["deadlineDate"] } : {}),
           ...(typeof body["deadlineType"] === "string" && body["deadlineType"] ? { deadlineType: body["deadlineType"] as DeadlineType } : {}),
+          ...(body["highSensitivity"] === true ? { highSensitivity: true } : {}),
         });
         break;
       case "draft-research":
@@ -2179,6 +2182,8 @@ async function handleDraftingRequest(
       result = drafting.reviseDraft(actor, matterId, workProductId, String(body["content"] ?? ""));
     } else if (segments[4] === "submit") {
       result = drafting.submitForReview(actor, matterId, workProductId);
+    } else if (segments[4] === "mark-high-sensitivity") {
+      result = drafting.markHighSensitivity(actor, matterId, workProductId);
     } else {
       sendJson(res, 404, { error: "not found" });
       return;
@@ -2225,6 +2230,7 @@ async function handleDocumentsRequest(
       content: String(body["content"] ?? ""),
       ...(body["protectiveOrder"] === true ? { protectiveOrder: true } : {}),
       ...(typeof body["protectiveOrderNote"] === "string" ? { protectiveOrderNote: body["protectiveOrderNote"] } : {}),
+      ...(body["highSensitivity"] === true ? { highSensitivity: true } : {}),
     });
     sendJson(res, 200, result);
     onMutated?.();
@@ -2262,6 +2268,16 @@ async function handleDocumentsRequest(
     if (typeof body["marked"] !== "boolean") throw new Error("say whether the file is marked: marked must be true or false");
     const note = typeof body["note"] === "string" ? body["note"] : undefined;
     const result = documents.setProtectiveOrder(actor, matterId, id, body["marked"], note);
+    sendJson(res, 200, result);
+    onMutated?.();
+    return;
+  }
+
+  if (segments.length === 4 && segments[3] === "high-sensitivity" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    if (typeof body["marked"] !== "boolean") throw new Error("say whether the file is marked: marked must be true or false");
+    const reason = typeof body["reason"] === "string" ? body["reason"] : undefined;
+    const result = documents.setHighSensitivity(actor, matterId, id, body["marked"], reason);
     sendJson(res, 200, result);
     onMutated?.();
     return;

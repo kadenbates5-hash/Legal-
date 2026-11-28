@@ -34,7 +34,14 @@ function requireCaseFileRole(actor: Actor): void {
 }
 
 function summarizeWorkProduct(wp: WorkProduct): WorkProductSummary {
-  return { id: wp.id, matterId: wp.matterId, kind: wp.kind, status: wp.status, flags: [...wp.flags] };
+  return {
+    id: wp.id,
+    matterId: wp.matterId,
+    kind: wp.kind,
+    status: wp.status,
+    flags: [...wp.flags],
+    ...(wp.highSensitivity ? { highSensitivity: true } : {}),
+  };
 }
 
 export class CasesService {
@@ -50,24 +57,37 @@ export class CasesService {
 
   listCases(actor: Actor): CaseSummary[] {
     requireCaseFileRole(actor);
-    return this.#visibleMatterIds(actor).map((matterId) => this.#summarize(matterId));
+    return this.#visibleMatterIds(actor).map((matterId) => this.#summarize(actor, matterId));
   }
 
   getCase(actor: Actor, matterId: string): CaseDetail {
     requireCaseFileRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
+    const { workProducts, documents } = this.#visibleItems(actor, matterId);
     return {
-      ...this.#summarize(matterId),
-      workProducts: this.#workProductStore.listByMatter(matterId).map(summarizeWorkProduct),
-      documents: this.#documentStore.listByMatter(matterId).map(summarizeDocument),
+      matterId,
+      workProductCount: workProducts.length,
+      documentCount: documents.length,
+      workProducts: workProducts.map(summarizeWorkProduct),
+      documents: documents.map(summarizeDocument),
     };
   }
 
-  #summarize(matterId: string): CaseSummary {
+  #summarize(actor: Actor, matterId: string): CaseSummary {
+    const { workProducts, documents } = this.#visibleItems(actor, matterId);
+    return { matterId, workProductCount: workProducts.length, documentCount: documents.length };
+  }
+
+  /**
+   * What this actor may see on the matter: high-sensitivity items only for
+   * someone in that tier. Counted the same way, so a number on the list
+   * can't give away that something is hidden.
+   */
+  #visibleItems(actor: Actor, matterId: string) {
+    const restricted = this.#accessControl.permits(actor, matterId, "high_sensitivity");
     return {
-      matterId,
-      workProductCount: this.#workProductStore.listByMatter(matterId).length,
-      documentCount: this.#documentStore.listByMatter(matterId).length,
+      workProducts: this.#workProductStore.listByMatter(matterId).filter((wp) => restricted || !wp.highSensitivity),
+      documents: this.#documentStore.listByMatter(matterId).filter((doc) => restricted || !doc.highSensitivity),
     };
   }
 

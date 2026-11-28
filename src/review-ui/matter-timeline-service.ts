@@ -162,7 +162,12 @@ export class MatterTimelineService {
       }
     }
 
+    // High-sensitivity items (core/high-sensitivity.ts) only for someone in
+    // that tier; otherwise they're not on the timeline at all.
+    const seesTier = this.#accessControl.permits(actor, matterId, "high_sensitivity");
+
     for (const wp of this.#workProducts.listByMatter(matterId)) {
+      if (wp.highSensitivity && !seesTier) continue;
       const label = humanKind(wp.kind);
       items.push({ at: wp.createdAt, kind: "work_product", title: `${label} created`, detail: undefined, panel: "drafting" });
       for (const t of wp.history) {
@@ -177,6 +182,7 @@ export class MatterTimelineService {
     }
 
     for (const doc of this.#documents.listByMatter(matterId)) {
+      if (doc.highSensitivity && !seesTier) continue;
       items.push({
         at: doc.uploadedAt,
         kind: "document",

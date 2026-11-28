@@ -391,7 +391,55 @@ order, what it allows) now does this:
 
 Staff can still open and download a marked file; the mark governs where
 it goes, not who at the firm reads it. That is the high-sensitivity
-tier's job, which isn't built yet (see "Not yet built").
+tier's job:
+
+**The high-sensitivity tier (cooperating witnesses and informants).**
+§3 asks for a "high-sensitivity data tier for cooperating-witness/
+informant information — access-restricted beyond standard
+matter-scoping". `AccessControl` had the `high_sensitivity` category and
+a per-assignment grant from the start, but nothing could be put in the
+tier, so every paralegal assigned to a matter read all of it: the
+debrief, the proffer, the name. `core/high-sensitivity.ts` explains the
+design.
+
+- *What's in it.* A mark on the item, not the matter, because the rest
+  of the file is ordinary work. Documents carry
+  `CaseDocument.highSensitivity`, drafts `WorkProduct.highSensitivity`.
+  A report drafted from a marked PDF is marked too, since it repeats
+  the PDF, and so is a condensed copy.
+- *Who sees it.* Every attorney, plus a paralegal whose assignment an
+  attorney granted the tier. The grant is a checkbox beside the matter
+  in the Accounts panel, sent with every assignment, so pressing Assign
+  again can't quietly change it, and audited with the assignment.
+  Anyone else doesn't see the item at all. It's left out of listings and
+  out of the Cases panel's counts, so a number can't give it away, and
+  out of search, the matter timeline and the Assistant (which reads
+  through the same services). Asking for one by id goes through
+  `authorize()`, so the refusal is in the audit log.
+  `AccessControl.permits()` is the same decision without an audit
+  entry, so a listing doesn't log a denial per row.
+- *Where it can't go.* It can't be shared with the client portal
+  (marking withdraws sharing) or sent for signature, even once a draft
+  is released. The client-file export leaves out its contents
+  (`withheldForHighSensitivity`).
+- *Marking.* Anyone who can reach the matter can mark an item. Marking
+  only narrows access, even if it puts the file out of the marker's own
+  reach. They can do it at upload or drafting (a checkbox), with "Mark
+  high sensitivity" on a file or draft, or through the Assistant's
+  `highSensitivity`. Taking a file out of the tier is attorney-only and
+  needs a reason. A draft can't be taken out at all. All of it is
+  audited (`document_high_sensitivity_marked`/`_removed`,
+  `work_product.<id>.marked_high_sensitivity`). Routes:
+  `POST /api/documents/matters/:m/:id/high-sensitivity`
+  `{ marked, reason }` and
+  `POST /api/drafting/matters/:m/work-products/:id/mark-high-sensitivity`.
+  A refused action is a 409 (`HighSensitivityError`).
+  `test/high-sensitivity-tier.test.ts` pins each read path, over HTTP
+  too.
+
+Still not covered: matter records, client messages, logged time and
+signature requests sent before a file was marked. A party list naming
+the informant is still read by everyone assigned to the matter.
 
 `src/core/document-store.ts` — `DocumentStore`, a registry of uploaded
 case documents (a contract, exhibit, or scanned form a paralegal names and
@@ -4500,12 +4548,9 @@ above). Still open:
   two-factor authentication, and adding/disabling users after the
   one-time boot-time seed are all built (see "Real authentication"
   above)
-- The spec's **high-sensitivity data tier** (§3: cooperating-witness and
-  informant material, "access-restricted beyond standard
-  matter-scoping"). `AccessControl` has the `high_sensitivity` category
-  and a per-assignment grant, but nothing is stored in that tier yet: no
-  document, draft or record can be placed in it, so a paralegal assigned
-  to a matter reads everything on it
+- The high-sensitivity tier covers documents and drafts only (see "The
+  high-sensitivity tier" above). Matter records, client messages and
+  logged time can't be placed in it yet
 - A normalized relational schema for the Postgres adapter, if this ever
   needs to scale past what one JSON blob per deployment comfortably
   handles (see "Persistence" above) — a bigger redesign, deliberately not

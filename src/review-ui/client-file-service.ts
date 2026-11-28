@@ -13,6 +13,9 @@ import { PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG } from "../core/protective-order.
 const WITHHELD_PROTECTIVE_ORDER =
   "Withheld: marked protective order — no distribution. Check what the order allows before producing it.";
 
+const WITHHELD_HIGH_SENSITIVITY =
+  "Withheld: high sensitivity (cooperating witness / informant material). Decide separately whether, and how, any of it is produced.";
+
 /** A document as exported: its record, and its bytes unless they were withheld. */
 export type ExportedDocument = Omit<CaseDocument, "content"> & { content: string | null; withheld?: string };
 
@@ -69,7 +72,8 @@ const EXPORT_NOTICE =
   "that were never released to the client. Whether those form part of the client's file — and whether a retaining " +
   "lien applies — varies by jurisdiction. Review and withhold before producing this to anyone. The contents of any " +
   "document marked as protective-order material, and of any draft still carrying the protective-order flag, are " +
-  "left out: producing them, even to the client, may break the order.";
+  "left out: producing them, even to the client, may break the order. So are the contents of anything in the " +
+  "high-sensitivity tier (cooperating witness or informant material).";
 
 export class ClientFileService {
   #accessControl: AccessControl;
@@ -114,14 +118,22 @@ export class ClientFileService {
     // action, and handing over a file is one. A draft whose flag an
     // attorney has cleared was judged fit to go; one still carrying it
     // wasn't.
-    const workProducts = this.#workProducts.listByMatter(matterId).map((wp) =>
-      wp.flags.has(PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG)
-        ? { id: wp.id, kind: wp.kind, status: wp.status, flags: [...wp.flags], content: null, withheld: WITHHELD_PROTECTIVE_ORDER }
-        : { id: wp.id, kind: wp.kind, status: wp.status, flags: [...wp.flags], content: wp.content },
-    );
-    const documents: ExportedDocument[] = this.#documents
-      .listByMatter(matterId)
-      .map((doc) => (doc.protectiveOrder ? { ...doc, content: null, withheld: WITHHELD_PROTECTIVE_ORDER } : { ...doc }));
+    // High-sensitivity material (core/high-sensitivity.ts) is held back the
+    // same way: a client file goes to the client, and informant material
+    // reaching a defendant is the harm the tier exists to prevent.
+    const workProducts: ClientFileExport["workProducts"] = this.#workProducts.listByMatter(matterId).map((wp) => {
+      const withheld = wp.highSensitivity
+        ? WITHHELD_HIGH_SENSITIVITY
+        : wp.flags.has(PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG)
+          ? WITHHELD_PROTECTIVE_ORDER
+          : undefined;
+      const base = { id: wp.id, kind: wp.kind, status: wp.status, flags: [...wp.flags] };
+      return withheld ? { ...base, content: null, withheld } : { ...base, content: wp.content };
+    });
+    const documents: ExportedDocument[] = this.#documents.listByMatter(matterId).map((doc) => {
+      const withheld = doc.highSensitivity ? WITHHELD_HIGH_SENSITIVITY : doc.protectiveOrder ? WITHHELD_PROTECTIVE_ORDER : undefined;
+      return withheld ? { ...doc, content: null, withheld } : { ...doc };
+    });
     const researchReferences = this.#research.listByMatter(matterId);
     const billingHours = this.#billing.listByMatter(matterId);
     const trustEntries = this.#trust.listForMatter(matterId);
@@ -133,8 +145,12 @@ export class ClientFileService {
       billingHours: billingHours.length,
       trustEntries: trustEntries.length,
     };
-    const withheld = documents.filter((d) => d.withheld).length + workProducts.filter((wp) => wp.withheld).length;
-    if (withheld > 0) counts.withheldForProtectiveOrder = withheld;
+    const withheldFor = (reason: string) =>
+      documents.filter((d) => d.withheld === reason).length + workProducts.filter((wp) => wp.withheld === reason).length;
+    const protectiveOrder = withheldFor(WITHHELD_PROTECTIVE_ORDER);
+    const highSensitivity = withheldFor(WITHHELD_HIGH_SENSITIVITY);
+    if (protectiveOrder > 0) counts.withheldForProtectiveOrder = protectiveOrder;
+    if (highSensitivity > 0) counts.withheldForHighSensitivity = highSensitivity;
 
     this.#auditLog.append({
       actor,

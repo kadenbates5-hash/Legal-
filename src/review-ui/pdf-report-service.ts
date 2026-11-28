@@ -67,6 +67,8 @@ export class PdfReportService {
       // Drafting from protected material: the report says what the file
       // says, so it carries the mark into review.
       ...(doc.protectiveOrder ? { protectiveOrderMaterial: true } : {}),
+      // And from restricted material, a restricted report.
+      ...(doc.highSensitivity ? { highSensitivityMaterial: true } : {}),
     });
   }
 
@@ -94,6 +96,7 @@ export class PdfReportService {
       ...(doc.protectiveOrder
         ? { protectiveOrder: true, ...(doc.protectiveOrderNote ? { protectiveOrderNote: doc.protectiveOrderNote } : {}) }
         : {}),
+      ...(doc.highSensitivity ? { highSensitivity: true } : {}),
     });
     return { originalDocument: doc, condensedDocument, originalBytes, condensedBytes };
   }

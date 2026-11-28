@@ -42,6 +42,8 @@ export interface WorkProductSummary {
   kind: string;
   status: WorkProductStatus;
   flags: string[];
+  /** In the high-sensitivity tier — only ever listed to someone who may see it. */
+  highSensitivity?: boolean;
 }
 
 export interface WorkProductDetail extends WorkProductSummary {
@@ -58,7 +60,14 @@ function requireDraftingRole(actor: Actor): void {
 }
 
 function summarize(wp: WorkProduct): WorkProductSummary {
-  return { id: wp.id, matterId: wp.matterId, kind: wp.kind, status: wp.status, flags: [...wp.flags] };
+  return {
+    id: wp.id,
+    matterId: wp.matterId,
+    kind: wp.kind,
+    status: wp.status,
+    flags: [...wp.flags],
+    ...(wp.highSensitivity ? { highSensitivity: true } : {}),
+  };
 }
 
 function detail(wp: WorkProduct): WorkProductDetail {
@@ -107,13 +116,31 @@ export class DraftingService {
   listMatterWorkProduct(actor: Actor, matterId: string): WorkProductSummary[] {
     requireDraftingRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-    return this.#store.listByMatter(matterId).map(summarize);
+    const restricted = this.#accessControl.permits(actor, matterId, "high_sensitivity");
+    return this.#store
+      .listByMatter(matterId)
+      .filter((wp) => restricted || !wp.highSensitivity)
+      .map(summarize);
   }
 
   get(actor: Actor, matterId: string, id: string): WorkProductDetail {
     requireDraftingRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-    return detail(this.#requireMatterWorkProduct(matterId, id));
+    return detail(this.#requireMatterWorkProduct(actor, matterId, id));
+  }
+
+  /**
+   * Puts an existing draft in the high-sensitivity tier — one way, see
+   * `WorkProduct.markHighSensitivity`. Anyone drafting on the matter may,
+   * since it only narrows who can read the draft; the caller may lose
+   * sight of it themselves.
+   */
+  markHighSensitivity(actor: Actor, matterId: string, id: string): WorkProductDetail {
+    requireDraftingRole(actor);
+    this.#accessControl.authorize({ actor, matterId, category: "case_file" });
+    const wp = this.#requireMatterWorkProduct(actor, matterId, id);
+    wp.markHighSensitivity(actor, "marked from the Drafting panel");
+    return detail(wp);
   }
 
   draftFromTemplate(actor: Actor, matterId: string, request: DraftFromTemplateRequest): WorkProductDetail {
@@ -158,7 +185,7 @@ export class DraftingService {
   reviseDraft(actor: Actor, matterId: string, id: string, newContent: string): WorkProductDetail {
     requireDraftingRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-    const wp = this.#requireMatterWorkProduct(matterId, id);
+    const wp = this.#requireMatterWorkProduct(actor, matterId, id);
     this.#sessionFor(actor, matterId).reviseDraft(wp, newContent);
     return detail(wp);
   }
@@ -166,16 +193,18 @@ export class DraftingService {
   submitForReview(actor: Actor, matterId: string, id: string): WorkProductDetail {
     requireDraftingRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-    const wp = this.#requireMatterWorkProduct(matterId, id);
+    const wp = this.#requireMatterWorkProduct(actor, matterId, id);
     this.#sessionFor(actor, matterId).submitForReview(wp);
     return detail(wp);
   }
 
-  #requireMatterWorkProduct(matterId: string, id: string): WorkProduct {
+  /** The draft, if this actor may see it — a high-sensitivity one also needs that category, checked (and audited) by `authorize()`. */
+  #requireMatterWorkProduct(actor: Actor, matterId: string, id: string): WorkProduct {
     const wp = this.#store.get(id);
     if (!wp || wp.matterId !== matterId) {
       throw new Error(`no work product '${id}' on matter '${matterId}'`);
     }
+    if (wp.highSensitivity) this.#accessControl.authorize({ actor, matterId, category: "high_sensitivity" });
     return wp;
   }
 

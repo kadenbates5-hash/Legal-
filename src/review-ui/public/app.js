@@ -591,6 +591,21 @@ async function loadUpcomingDeadlines() {
   }
 }
 
+/** Moves a case document into the high-sensitivity tier, or (an attorney, with a reason) out of it. */
+async function setDocumentHighSensitivity(matterId, doc, marked, reason) {
+  showError("");
+  try {
+    await api(`/api/documents/matters/${encodeURIComponent(matterId)}/${encodeURIComponent(doc.id)}/high-sensitivity`, {
+      method: "POST",
+      body: JSON.stringify({ marked, reason }),
+    });
+    await loadCaseDetail(matterId);
+    showToast(marked ? "Restricted to the high-sensitivity tier." : "High-sensitivity mark removed.", "success");
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
 /** Marks a case document as protective-order material, or (an attorney, with a reason) removes the mark. */
 async function setDocumentProtectiveOrder(matterId, doc, marked, note) {
   showError("");
@@ -1349,7 +1364,7 @@ async function loadDetail(id) {
     const detail = document.getElementById("detail");
     detail.innerHTML = `
       <div class="card">
-        <h3>${escapeHtml(wp.kind)} <span class="badge ${wp.status}">${wp.status}</span></h3>
+        <h3>${escapeHtml(wp.kind)} <span class="badge ${wp.status}">${wp.status}</span>${wp.highSensitivity ? ` <span class="badge rejected">high sensitivity — restricted</span>` : ""}</h3>
         <p class="subtitle-inline">Matter: ${escapeHtml(wp.matterId)}</p>
         ${wp.flags.length ? `<div class="flags">Unresolved flags: ${wp.flags.map((f) => `<code>${escapeHtml(f)}</code>`).join(", ")}</div>` : ""}
         ${wp.deadline ? `<p class="subtitle-inline">${escapeHtml(draftDeadlineLine(wp.deadline))}</p>` : ""}
@@ -2372,7 +2387,7 @@ async function loadDraftDetail(id) {
     const editable = wp.status === "draft" || wp.status === "revision_requested";
     detail.innerHTML = `
       <div class="card">
-        <h3>${escapeHtml(wp.kind)} <span class="badge ${wp.status}">${wp.status}</span></h3>
+        <h3>${escapeHtml(wp.kind)} <span class="badge ${wp.status}">${wp.status}</span>${wp.highSensitivity ? ` <span class="badge rejected">high sensitivity — restricted</span>` : ""}</h3>
         ${wp.flags.length ? `<div class="flags">Unresolved flags: ${wp.flags.map((f) => `<code>${escapeHtml(f)}</code>`).join(", ")}</div>` : ""}
         ${wp.deadline ? `<p class="subtitle-inline">${escapeHtml(draftDeadlineLine(wp.deadline))}</p>` : ""}
         <div class="field-row">
@@ -2385,6 +2400,31 @@ async function loadDraftDetail(id) {
     `;
     if (canUseSpeechTools()) {
       document.getElementById("draftDetailActions").appendChild(listenButton(wp.content));
+    }
+    if (!wp.highSensitivity) {
+      document.getElementById("draftDetailActions").appendChild(
+        mkButton("Mark high sensitivity", async () => {
+          if (
+            !confirm(
+              "Restrict this draft to the high-sensitivity tier? Only attorneys, and paralegals an attorney has granted that tier, will see it. This can't be undone from the Drafting panel.",
+            )
+          ) {
+            return;
+          }
+          showError("");
+          try {
+            await api(`/api/drafting/matters/${encodeURIComponent(draftingMatterId())}/work-products/${encodeURIComponent(wp.id)}/mark-high-sensitivity`, {
+              method: "POST",
+              body: "{}",
+            });
+            await loadMatterDrafts();
+            await loadDraftDetail(wp.id).catch(() => {});
+            showToast("Draft restricted to the high-sensitivity tier.", "success");
+          } catch (err) {
+            showError(err.message);
+          }
+        }),
+      );
     }
     if (editable) {
       const actions = document.getElementById("draftDetailActions");
@@ -2443,6 +2483,8 @@ async function createTemplateDraft() {
     };
     // Can only add a flag; the server takes citizenship from the matter record.
     if (document.getElementById("draftProtectiveOrder").checked) body.context = { isProtectiveOrderMaterial: true };
+    // Only ever narrows who can read the draft.
+    if (document.getElementById("draftHighSensitivity").checked) body.highSensitivity = true;
     const deadlineDate = document.getElementById("draftDeadlineDate").value;
     if (deadlineDate) {
       body.deadlineDate = deadlineDate;
@@ -2455,6 +2497,7 @@ async function createTemplateDraft() {
     document.getElementById("draftTemplateContent").value = "";
     document.getElementById("draftDeadlineDate").value = "";
     document.getElementById("draftProtectiveOrder").checked = false;
+    document.getElementById("draftHighSensitivity").checked = false;
     await loadMatterDrafts();
     showToast("Draft created.", "success");
   } catch (err) {
@@ -2685,6 +2728,7 @@ async function loadCaseDetail(matterId) {
           <button class="btn primary" id="caseUploadBtn">Upload</button>
         </div>
         <label class="field checkbox"><input id="caseUploadProtective" type="checkbox" /> Produced under a protective order — no distribution</label>
+        <label class="field checkbox"><input id="caseUploadHighSensitivity" type="checkbox" /> Cooperating witness or informant material — high sensitivity</label>
         <div id="uploadLimitNote" class="meta"></div>
       </div>
       <div class="card">
@@ -2764,6 +2808,7 @@ async function loadCaseDetail(matterId) {
         ${doc.visibleToClient ? `<span class="badge approved">shared with client</span>` : ""}
         ${doc.uploadedByClient ? `<span class="badge pending_review">submitted by client</span>` : ""}
         ${doc.protectiveOrder ? `<span class="badge rejected">protective order — no distribution</span>` : ""}
+        ${doc.highSensitivity ? `<span class="badge rejected">high sensitivity — restricted</span>` : ""}
         <div class="meta">Uploaded by ${escapeHtml(doc.uploadedBy)} on ${new Date(doc.uploadedAt).toLocaleString()}</div>
         ${
           doc.protectiveOrder
@@ -2787,9 +2832,9 @@ async function loadCaseDetail(matterId) {
         }
       });
       // A marked file can't be shared; the server refuses it too.
-      if (doc.protectiveOrder && !doc.visibleToClient) {
+      if ((doc.protectiveOrder || doc.highSensitivity) && !doc.visibleToClient) {
         shareBtn.disabled = true;
-        shareBtn.title = "Marked as protective-order material";
+        shareBtn.title = doc.highSensitivity ? "High sensitivity — restricted" : "Marked as protective-order material";
       }
       li.appendChild(shareBtn);
       const markBtn = doc.protectiveOrder
@@ -2809,6 +2854,25 @@ async function loadCaseDetail(matterId) {
             await setDocumentProtectiveOrder(matterId, doc, true, note);
           });
       if (markBtn) li.appendChild(markBtn);
+      const tierBtn = doc.highSensitivity
+        ? currentRole === "attorney"
+          ? mkButton("Remove high-sensitivity mark", async () => {
+              const reason = prompt(`Why is '${doc.fileName}' leaving the high-sensitivity tier?`);
+              if (!reason || !reason.trim()) return;
+              await setDocumentHighSensitivity(matterId, doc, false, reason);
+            })
+          : null
+        : mkButton("Mark high sensitivity", async () => {
+            if (
+              !confirm(
+                `Restrict '${doc.fileName}' to the high-sensitivity tier (cooperating witness / informant material)? Only attorneys, and paralegals an attorney has granted that tier, will see it, and it won't be shared with the client or sent for signature.`,
+              )
+            ) {
+              return;
+            }
+            await setDocumentHighSensitivity(matterId, doc, true);
+          });
+      if (tierBtn) li.appendChild(tierBtn);
       if (isPdf) {
         const draftReportBtn = mkButton("Draft report from this PDF", async () => {
           showError("");
@@ -2871,9 +2935,16 @@ async function loadCaseDetail(matterId) {
           reader.readAsDataURL(file);
         });
         const protectiveOrder = document.getElementById("caseUploadProtective").checked;
+        const highSensitivity = document.getElementById("caseUploadHighSensitivity").checked;
         await api(`/api/documents/matters/${encodeURIComponent(matterId)}`, {
           method: "POST",
-          body: JSON.stringify({ fileName: file.name, contentType: file.type, content, ...(protectiveOrder ? { protectiveOrder: true } : {}) }),
+          body: JSON.stringify({
+            fileName: file.name,
+            contentType: file.type,
+            content,
+            ...(protectiveOrder ? { protectiveOrder: true } : {}),
+            ...(highSensitivity ? { highSensitivity: true } : {}),
+          }),
         });
         await loadCases();
         await loadCaseDetail(matterId);
@@ -2930,8 +3001,20 @@ function renderSigSourceOptions() {
   // wonders where it went, but can't be picked: the server refuses it.
   const options =
     kind === "document"
-      ? sigDocuments.map((d) => ({ id: d.id, label: d.protectiveOrder ? `${d.fileName} — protective order, can't be sent` : d.fileName, disabled: d.protectiveOrder }))
-      : sigReleasedDrafts.map((d) => ({ id: d.id, label: `${d.kind} (${d.id})`, disabled: false }));
+      ? sigDocuments.map((d) => ({
+          id: d.id,
+          label: d.highSensitivity
+            ? `${d.fileName} — high sensitivity, can't be sent`
+            : d.protectiveOrder
+              ? `${d.fileName} — protective order, can't be sent`
+              : d.fileName,
+          disabled: d.protectiveOrder || d.highSensitivity,
+        }))
+      : sigReleasedDrafts.map((d) => ({
+          id: d.id,
+          label: d.highSensitivity ? `${d.kind} (${d.id}) — high sensitivity, can't be sent` : `${d.kind} (${d.id})`,
+          disabled: Boolean(d.highSensitivity),
+        }));
   if (options.length === 0) {
     select.innerHTML = `<option value="">${kind === "document" ? "No uploaded PDFs on this matter" : "No released drafts on this matter"}</option>`;
     return;
@@ -3614,6 +3697,7 @@ async function loadAccounts() {
         <span class="badge">${acct.role}</span>
         <span class="badge ${acct.disabled ? "rejected" : "approved"}">${acct.disabled ? "disabled" : "enabled"}</span>
         ${acct.matterAssignment ? `<span class="badge confirmed">matter: ${escapeHtml(acct.matterAssignment.matterId)}</span>` : ""}
+        ${acct.matterAssignment?.highSensitivityGranted ? `<span class="badge rejected">high-sensitivity tier</span>` : ""}
         ${acct.mustChangePassword ? `<span class="badge pending_review">password reset pending</span>` : ""}
         ${acct.mfaEnabled ? `<span class="badge approved">2FA (TOTP) · ${acct.recoveryCodesRemaining} codes left</span>` : ""}
         ${acct.passkeyCount > 0 ? `<span class="badge approved">${acct.passkeyCount} passkey${acct.passkeyCount === 1 ? "" : "s"}</span>` : ""}
@@ -3701,12 +3785,20 @@ async function loadAccounts() {
         matterInput.placeholder = "matter id";
         matterInput.className = "matter-input";
         matterInput.value = acct.matterAssignment ? acct.matterAssignment.matterId : "";
+        // Sent with every assignment, so pressing Assign again can't
+        // quietly take the tier away (or hand it out).
+        const tierLabel = document.createElement("label");
+        tierLabel.className = "field checkbox";
+        const tierBox = document.createElement("input");
+        tierBox.type = "checkbox";
+        tierBox.checked = Boolean(acct.matterAssignment?.highSensitivityGranted);
+        tierLabel.append(tierBox, document.createTextNode(" High-sensitivity material on this matter"));
         const assignBtn = mkButton("Assign", async () => {
           showError("");
           try {
             await api(`/api/accounts/${acct.id}/assign-matter`, {
               method: "POST",
-              body: JSON.stringify({ matterId: matterInput.value }),
+              body: JSON.stringify({ matterId: matterInput.value, highSensitivityGranted: tierBox.checked }),
             });
             await loadAccounts();
             showToast(`${acct.username} assigned to ${matterInput.value}.`, "success");
@@ -3714,7 +3806,7 @@ async function loadAccounts() {
             showError(err.message);
           }
         });
-        li.append(matterInput, assignBtn);
+        li.append(matterInput, tierLabel, assignBtn);
         if (acct.matterAssignment) {
           const unassignBtn = mkButton("Unassign", async () => {
             showError("");

@@ -110,6 +110,18 @@ export class AccessControl {
     }
   }
 
+  /**
+   * The same decision as `authorize()`, as a yes/no with nothing written to
+   * the audit log. For deciding which items of a listing the caller already
+   * passed `authorize()` for may include — the high-sensitivity tier's
+   * items, say — without logging one denial per row on every page load.
+   * Asking for a specific restricted item goes through `authorize()`, so
+   * the attempt is on the record.
+   */
+  permits(actor: Actor, matterId: string, category: FieldCategory): boolean {
+    return this.#checkDenial(actor, matterId, category) === undefined;
+  }
+
   #checkDenial(actor: Actor, matterId: string, category: FieldCategory): string | undefined {
     if (actor.role === "attorney") return undefined;
 

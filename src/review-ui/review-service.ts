@@ -28,6 +28,8 @@ export interface WorkProductSummary {
   kind: string;
   status: WorkProductStatus;
   flags: string[];
+  /** In the high-sensitivity tier — the Review Queue is attorney-only, and every attorney is in it. */
+  highSensitivity?: boolean;
 }
 
 export interface WorkProductDetail extends WorkProductSummary {
@@ -48,7 +50,14 @@ function requireAttorney(actor: Actor): void {
 }
 
 function summarize(wp: WorkProduct): WorkProductSummary {
-  return { id: wp.id, matterId: wp.matterId, kind: wp.kind, status: wp.status, flags: [...wp.flags] };
+  return {
+    id: wp.id,
+    matterId: wp.matterId,
+    kind: wp.kind,
+    status: wp.status,
+    flags: [...wp.flags],
+    ...(wp.highSensitivity ? { highSensitivity: true } : {}),
+  };
 }
 
 function detail(wp: WorkProduct, tracker: DeadlineTracker | undefined): WorkProductDetail {

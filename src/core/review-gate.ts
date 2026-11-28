@@ -60,6 +60,8 @@ export interface WorkProductSnapshot {
   clearedFlags?: string[];
   /** Absent for a draft that carries no deadline, and on snapshots written before it was kept. */
   deadline?: WorkProductDeadline;
+  /** In the high-sensitivity tier — see `core/high-sensitivity.ts`. Absent means not. */
+  highSensitivity?: boolean;
 }
 
 export class WorkProduct {
@@ -84,6 +86,7 @@ export class WorkProduct {
    */
   createdAt: string | undefined = new Date().toISOString();
   #deadline: WorkProductDeadline | undefined;
+  #highSensitivity = false;
 
   #auditLog: AuditLog;
 
@@ -97,6 +100,22 @@ export class WorkProduct {
 
   get content(): string {
     return this.#content;
+  }
+
+  /** In the high-sensitivity tier (cooperating-witness/informant material) — see `core/high-sensitivity.ts`. */
+  get highSensitivity(): boolean {
+    return this.#highSensitivity;
+  }
+
+  /**
+   * Puts the draft in the high-sensitivity tier. One way: a draft that
+   * repeats restricted material doesn't stop repeating it, and taking a
+   * draft out of the tier isn't something any panel offers. Audited.
+   */
+  markHighSensitivity(actor: Actor, reason: string): void {
+    if (this.#highSensitivity) return;
+    this.#highSensitivity = true;
+    this.#record("marked_high_sensitivity", actor, reason);
   }
 
   /** The calculated deadline this draft carries, if any. */
@@ -223,6 +242,7 @@ export class WorkProduct {
       ...(this.createdAt ? { createdAt: this.createdAt } : {}),
       clearedFlags: [...this.#clearedFlags],
       ...(this.#deadline ? { deadline: { ...this.#deadline } } : {}),
+      ...(this.#highSensitivity ? { highSensitivity: true } : {}),
     };
   }
 
@@ -245,6 +265,7 @@ export class WorkProduct {
     workProduct.history.push(...snapshot.history.map((t) => ({ ...t })));
     workProduct.createdAt = snapshot.createdAt;
     if (snapshot.deadline) workProduct.#deadline = { type: snapshot.deadline.type, date: snapshot.deadline.date };
+    workProduct.#highSensitivity = snapshot.highSensitivity === true;
     if (snapshot.clearedFlags) {
       for (const flag of snapshot.clearedFlags) if (!workProduct.flags.has(flag)) workProduct.#clearedFlags.add(flag);
     } else {

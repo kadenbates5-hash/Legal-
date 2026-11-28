@@ -161,7 +161,7 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
       definition: {
         name: "draft_from_template",
         description:
-          "Create a new draft on a matter from a template (e.g. an engagement letter or motion). If it references a calculated deadline, pass deadlineDate/deadlineType so it's flagged for redundant human verification. If the material is covered by a protective order, pass protectiveOrderMaterial: true. A plea memo is flagged for the Padilla immigration advisory unless the matter record says the client is a U.S. citizen; nothing you pass can remove that flag.",
+          "Create a new draft on a matter from a template (e.g. an engagement letter or motion). If it references a calculated deadline, pass deadlineDate/deadlineType so it's flagged for redundant human verification. If the material is covered by a protective order, pass protectiveOrderMaterial: true. If it contains cooperating-witness or informant information, pass highSensitivity: true. A plea memo is flagged for the Padilla immigration advisory unless the matter record says the client is a U.S. citizen; nothing you pass can remove that flag.",
         input_schema: {
           type: "object",
           properties: {
@@ -171,6 +171,10 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
             deadlineDate: { type: "string", description: "YYYY-MM-DD, optional" },
             deadlineType: { type: "string", enum: ["speedy_trial", "arraignment", "bail_hearing", "discovery_response", "other"] },
             protectiveOrderMaterial: { type: "boolean", description: "true if the material is covered by a protective order (adds a no-distribution flag)" },
+            highSensitivity: {
+              type: "boolean",
+              description: "true if the draft contains cooperating-witness or informant information (restricts who can read it; can't be undone from here)",
+            },
           },
           required: ["matterId", "templateId", "content"],
         },
@@ -187,6 +191,7 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
           // flag, comes from the matter record in DraftingService, never
           // from the model.
           ...(input["protectiveOrderMaterial"] === true ? { context: { isProtectiveOrderMaterial: true } } : {}),
+          ...(input["highSensitivity"] === true ? { highSensitivity: true } : {}),
         }),
     },
     {

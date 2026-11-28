@@ -1,4 +1,5 @@
 import { MAX_PROTECTIVE_ORDER_NOTE_LENGTH, ProtectiveOrderError } from "./protective-order.js";
+import { HighSensitivityError, restrictedMaterialMessage } from "./high-sensitivity.js";
 
 /**
  * Central in-memory registry of uploaded case documents — the place a
@@ -61,6 +62,13 @@ export interface CaseDocument {
   protectiveOrder: boolean;
   /** Which order, and what it allows — shown wherever the mark is. */
   protectiveOrderNote?: string;
+  /**
+   * In the high-sensitivity tier (spec §3: cooperating-witness/informant
+   * material) — see `core/high-sensitivity.ts`. Only someone who passes
+   * `AccessControl`'s `high_sensitivity` check sees it, and it is never
+   * shared with the client. Absent on older snapshots, read as unmarked.
+   */
+  highSensitivity: boolean;
 }
 
 /** A protective-order note on one line, at most `MAX_PROTECTIVE_ORDER_NOTE_LENGTH` characters; empty means none. */
@@ -130,12 +138,14 @@ export class DocumentStore {
     uploadedByClient?: boolean;
     protectiveOrder?: boolean;
     protectiveOrderNote?: string;
+    highSensitivity?: boolean;
   }): CaseDocument {
     const fileName = normalizedFileName(params.fileName);
     if (!fileName) throw new Error("fileName is required");
     const content = normalizedBase64(params.content);
     const protectiveOrder = params.protectiveOrder === true;
     const protectiveOrderNote = protectiveOrder ? normalizedProtectiveOrderNote(params.protectiveOrderNote) : undefined;
+    const highSensitivity = params.highSensitivity === true;
     const document: CaseDocument = {
       id: `doc_${this.#nextId++}`,
       matterId: params.matterId,
@@ -145,10 +155,11 @@ export class DocumentStore {
       size: Buffer.byteLength(content, "base64"),
       uploadedBy: params.uploadedBy,
       uploadedAt: new Date().toISOString(),
-      visibleToClient: (params.uploadedByClient ?? false) && !protectiveOrder,
+      visibleToClient: (params.uploadedByClient ?? false) && !protectiveOrder && !highSensitivity,
       uploadedByClient: params.uploadedByClient ?? false,
       protectiveOrder,
       ...(protectiveOrderNote ? { protectiveOrderNote } : {}),
+      highSensitivity,
     };
     this.#byId.set(document.id, document);
     return document;
@@ -162,6 +173,9 @@ export class DocumentStore {
   setClientVisibility(id: string, visible: boolean): CaseDocument {
     const doc = this.#byId.get(id);
     if (!doc) throw new Error(`no document '${id}'`);
+    if (visible && doc.highSensitivity) {
+      throw new HighSensitivityError(restrictedMaterialMessage(`'${doc.fileName}'`, "shared with the client"));
+    }
     if (visible && doc.protectiveOrder) {
       throw new ProtectiveOrderError(
         `'${doc.fileName}' is marked as protective-order material, so it can't be shared with the client. An attorney can remove the mark if the order allows it.`,
@@ -194,6 +208,16 @@ export class DocumentStore {
     return { document: updated, unshared };
   }
 
+  /** Moves a file into or out of the high-sensitivity tier. Marking withdraws client sharing, as the protective-order mark does. */
+  setHighSensitivity(id: string, marked: boolean): { document: CaseDocument; unshared: boolean } {
+    const doc = this.#byId.get(id);
+    if (!doc) throw new Error(`no document '${id}'`);
+    const unshared = marked && doc.visibleToClient;
+    const updated: CaseDocument = { ...doc, highSensitivity: marked, visibleToClient: marked ? false : doc.visibleToClient };
+    this.#byId.set(id, updated);
+    return { document: updated, unshared };
+  }
+
   listAll(): CaseDocument[] {
     return [...this.#byId.values()];
   }
@@ -218,12 +242,14 @@ export class DocumentStore {
       // predating client accounts/client uploads — default to false, same
       // as a freshly staff-uploaded file.
       const protectiveOrder = doc.protectiveOrder === true;
+      const highSensitivity = doc.highSensitivity === true;
       store.#byId.set(doc.id, {
         ...doc,
         // A marked file is never shared, whatever an older or hand-edited state file says.
-        visibleToClient: (doc.visibleToClient ?? false) && !protectiveOrder,
+        visibleToClient: (doc.visibleToClient ?? false) && !protectiveOrder && !highSensitivity,
         uploadedByClient: doc.uploadedByClient ?? false,
         protectiveOrder,
+        highSensitivity,
       });
       const num = Number(doc.id.replace(/^doc_/, ""));
       if (Number.isFinite(num) && num > maxId) maxId = num;

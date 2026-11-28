@@ -65,6 +65,8 @@ export interface DraftFromTemplateRequest {
   deadlineDate?: string;
   /** Defaults to "other" if a deadlineDate is given without a type. */
   deadlineType?: DeadlineType;
+  /** Cooperating-witness/informant material: the draft goes in the high-sensitivity tier (see `core/high-sensitivity.ts`). */
+  highSensitivity?: boolean;
 }
 
 export interface ResearchSummaryRequest {
@@ -89,6 +91,8 @@ export interface DocumentReportRequest {
    * it arrives carrying the protective-order review flag.
    */
   protectiveOrderMaterial?: boolean;
+  /** The source file is in the high-sensitivity tier, so the report repeating it is too. */
+  highSensitivityMaterial?: boolean;
 }
 
 let workProductSequence = 0;
@@ -148,6 +152,8 @@ export class ParalegalDraftingSession {
     ];
     for (const flag of flags) workProduct.addFlag(flag);
 
+    if (request.highSensitivity) workProduct.markHighSensitivity(this.#actor, "marked when drafted");
+
     if (request.deadlineDate !== undefined) {
       const type = request.deadlineType ?? "other";
       workProduct.addFlag(DEADLINE_REQUIRES_REDUNDANT_VERIFICATION_FLAG);
@@ -197,6 +203,9 @@ export class ParalegalDraftingSession {
     const workProduct = this.#startDraft("document_report", content, `draft report from ${request.sourceFileName}`);
     workProduct.addFlag(PDF_EXTRACTION_REQUIRES_VERIFICATION_FLAG);
     if (request.protectiveOrderMaterial) workProduct.addFlag(PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG);
+    if (request.highSensitivityMaterial) {
+      workProduct.markHighSensitivity(this.#actor, `drafted from high-sensitivity document ${request.sourceDocumentId}`);
+    }
     return workProduct;
   }
 

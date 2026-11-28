@@ -1,4 +1,5 @@
 import { AccessDeniedError, type Actor } from "../core/types.js";
+import { restrictedMaterialMessage } from "../core/high-sensitivity.js";
 import type { AccessControl } from "../core/access-control.js";
 import type { AuditLog } from "../core/audit.js";
 import { ESignatureStore, EsignatureError, type SignatureEnvelope, type Signer } from "../core/esignature.js";
@@ -357,7 +358,10 @@ export class ESignatureService {
         throw new EsignatureError(`'${doc.fileName}' is not a PDF — only a PDF document can be sent for signature`);
       }
       // Signers are outside the firm and the file is emailed to them: that
-      // is distribution, which the mark exists to stop.
+      // is distribution, which both marks exist to stop.
+      if (doc.highSensitivity) {
+        throw new EsignatureError(restrictedMaterialMessage(`'${doc.fileName}'`, "sent out for signature"));
+      }
       if (doc.protectiveOrder) {
         throw new EsignatureError(
           `'${doc.fileName}' is marked as protective-order material, so it can't be sent out for signature. An attorney can remove the mark if the order allows it.`,
@@ -373,6 +377,9 @@ export class ESignatureService {
     }
     const wp = this.#workProducts.get(sourceId);
     if (!wp || wp.matterId !== matterId) throw new EsignatureError(`no draft '${sourceId}' on matter '${matterId}'`);
+    if (wp.highSensitivity) {
+      throw new EsignatureError(restrictedMaterialMessage(`draft '${sourceId}'`, "sent out for signature"));
+    }
     if (wp.status !== "released") {
       throw new EsignatureError(
         `draft '${sourceId}' must be released by an attorney before it can be sent for signature (status is '${wp.status}')`,
