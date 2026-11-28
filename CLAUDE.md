@@ -26,6 +26,32 @@ Three layers, per the spec:
    wording — all cosmetic, never gating. A missing `firmConfig` falls back
    to generic wording, so this layer stays optional everywhere it's used.
 
+**The firm config file is checked at boot** (`checkedFirmConfig()` in
+`config/firm-config.ts`, called from `start.ts`). It used to be read as
+JSON and trusted, and the code that reads it assumes its shape:
+
+- A file with no `businessHours` or no `branding` made the receptionist
+  throw a TypeError on its first line, the greeting. On a real call
+  that falls back to the carrier's "we're having trouble" and a
+  hang-up, for every caller, emergencies included.
+- Days written as names (`["Mon"]`) or a time written `"9am"` meant the
+  firm was never open. Every booking was refused, and every caller heard
+  the after-hours notice.
+- A `FIRM_CONFIG_FILE` path pointing at nothing quietly ran the firm
+  with no config at all, generic consent wording included.
+
+Now a mistake stops the server with every problem listed in one
+message, and a key it doesn't know is reported. It is forgiving where
+what was meant is plain: day names are read as days, and missing
+`attorneys`, `branding` and `practiceAreaIds` default to empty. The
+recording-consent rule must be stated, `one-party-consent` or
+`two-party-consent`, since it decides whether a caller is asked before
+being recorded. A misspelled value already failed safe (consent still
+took a yes), but now it says so. At boot, an attorney the config lists
+with no enabled attorney account is reported too, since consultations
+auto-assigned to them reach nobody. `test/firm-config-validation.test.ts`
+pins it, including the greeting crash.
+
 ## Non-negotiable design rule
 
 Nothing produced by either agent reaches a client, a filing, or an invoice
@@ -4463,7 +4489,7 @@ npm run start:review-ui   # subsequent boots — attorney review-gate dashboard 
 # DATABASE_URL=postgres://user:pass@host:5432/docket npm run start:review-ui  # use Postgres instead of the file store
 # TRUST_PROXY=true npm run start:review-ui                               # only behind a real TLS-terminating reverse proxy — see "Real authentication"
 # MFA_REQUIRED_ROLES=attorney,paralegal npm run start:review-ui           # optional — blocks those roles' sessions from everything but enrolling MFA until they do (see "Firm-wide MFA policy")
-# FIRM_CONFIG_FILE=./data/firm-config.json npm run start:review-ui        # enable scheduling business-hours/attorney-assignment/branding, and the invoice letterhead (firmName + letterhead.addressLines/phone/billingEmail/paymentInstructions)
+# FIRM_CONFIG_FILE=./data/firm-config.json npm run start:review-ui        # enable scheduling business-hours/attorney-assignment/branding, and the invoice letterhead (firmName + letterhead.addressLines/phone/billingEmail/paymentInstructions); checked at boot, and a mistake stops the server with a list of what's wrong
 # CALENDAR_SYSTEM_API_KEY=... npm run start:review-ui                     # pin the calendar-integration key instead of auto-generating one
 GOOGLE_SERVICE_ACCOUNT_EMAIL=... GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY=... GOOGLE_CALENDAR_ID=... DOCKET_BASE_URL=http://localhost:3000 DOCKET_SYSTEM_API_KEY=... npm run sync:calendar  # one-shot Google Calendar deadline sync (run on a schedule, e.g. cron)
 # ... && npm run sync:calendar:push                                       # one-shot: push pending appointments out to Google Calendar (same env vars; the other sync direction)

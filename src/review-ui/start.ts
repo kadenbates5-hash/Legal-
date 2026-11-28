@@ -22,7 +22,7 @@ import type { StateStore } from "../persistence/state-store.js";
 import { AccessControl } from "../core/access-control.js";
 import { criminalLawModule } from "../modules/criminal-law/index.js";
 import type { UserRole } from "../core/auth.js";
-import type { FirmConfig } from "../config/firm-config.js";
+import { checkedFirmConfig, type FirmConfig } from "../config/firm-config.js";
 import { VoiceCallSessions } from "../receptionist/voice-call-sessions.js";
 import { AudioClipStore } from "../receptionist/audio-clip-store.js";
 import { VoiceboxSpeechToText, VoiceboxTextToSpeech } from "../integrations/voicebox.js";
@@ -74,7 +74,29 @@ const STATE_FILE = process.env["STATE_FILE"] ?? "./data/system-state.json";
 const FIRM_CONFIG_FILE = process.env["FIRM_CONFIG_FILE"];
 const DATABASE_URL = process.env["DATABASE_URL"];
 
-const firmConfig = FIRM_CONFIG_FILE ? await readJsonFile<FirmConfig | null>(FIRM_CONFIG_FILE, null) : null;
+/**
+ * Read and checked once, here (`checkedFirmConfig`), so a mistake in it
+ * stops the server with a list of what's wrong. Unchecked, a file missing
+ * `businessHours` or `branding` made the receptionist throw on its first
+ * line, and a path that pointed at nothing quietly ran the firm with no
+ * config at all — generic recording-consent wording included.
+ */
+async function loadFirmConfig(file: string | undefined): Promise<FirmConfig | null> {
+  if (!file) return null;
+  const MISSING = Symbol("missing");
+  let raw: unknown;
+  try {
+    raw = await readJsonFile<unknown>(file, MISSING);
+  } catch (err) {
+    throw new Error(`FIRM_CONFIG_FILE (${file}) isn't valid JSON: ${(err as Error).message}`);
+  }
+  if (raw === MISSING) throw new Error(`FIRM_CONFIG_FILE is set to ${file}, but there's no file there`);
+  const { config, warnings } = checkedFirmConfig(raw, `FIRM_CONFIG_FILE (${file})`);
+  for (const warning of warnings) console.warn(warning);
+  return config;
+}
+
+const firmConfig = await loadFirmConfig(FIRM_CONFIG_FILE);
 // Checked once, here, so a bad value stops the server with a plain
 // message instead of stamping impossible retention dates on every matter
 // it closes (see checkedRetentionYears).
@@ -1057,6 +1079,18 @@ const server = createReviewServer(service, state.auth, {
 });
 
 const port = Number(process.env["PORT"] ?? 3000);
+// Auto-assignment books the firm config's attorneys. One with no account
+// here is an appointment nobody signs in to see; say so at boot.
+for (const listed of firmConfig?.attorneys ?? []) {
+  const account = state.auth.listUsers().find((u) => u.actorId === listed.id && u.role === "attorney");
+  if (!account || account.disabled) {
+    console.warn(
+      `The firm config lists attorney "${listed.id}" (${listed.name}), but there's ${account ? "only a disabled account" : "no attorney account"} with that id; ` +
+        "consultations auto-assigned to them won't reach anyone.",
+    );
+  }
+}
+
 server.listen(port, () => {
   console.log(`Docket listening on http://localhost:${port}`);
   console.log(DATABASE_URL ? "State persisted to Postgres (DATABASE_URL)" : `State persisted to ${STATE_FILE}`);
