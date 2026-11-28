@@ -2,7 +2,7 @@ import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AccessControl } from "../core/access-control.js";
 import type { AuditLog } from "../core/audit.js";
 import type { CaseDocument } from "../core/document-store.js";
-import { DocumentStore } from "../core/document-store.js";
+import { DocumentStore, normalizedProtectiveOrderNote } from "../core/document-store.js";
 
 /**
  * The paralegal/attorney-facing surface backing Docket's "Cases" panel —
@@ -38,6 +38,9 @@ export interface DocumentSummary {
   visibleToClient: boolean;
   /** True for a document the client uploaded themselves through their own portal — see `core/document-store.ts`'s `CaseDocument.uploadedByClient`. */
   uploadedByClient: boolean;
+  /** Marked "protective order — no distribution" — see `CaseDocument.protectiveOrder`. */
+  protectiveOrder: boolean;
+  protectiveOrderNote?: string;
 }
 
 export interface DocumentWithContent extends DocumentSummary {
@@ -50,7 +53,8 @@ function requireCaseFileRole(actor: Actor): void {
   }
 }
 
-function summarize(doc: CaseDocument): DocumentSummary {
+/** What staff see of a document: everything but its bytes. Shared with the Cases panel's listing. */
+export function summarizeDocument(doc: CaseDocument): DocumentSummary {
   return {
     id: doc.id,
     matterId: doc.matterId,
@@ -61,6 +65,8 @@ function summarize(doc: CaseDocument): DocumentSummary {
     uploadedAt: doc.uploadedAt,
     visibleToClient: doc.visibleToClient,
     uploadedByClient: doc.uploadedByClient,
+    protectiveOrder: doc.protectiveOrder,
+    ...(doc.protectiveOrderNote ? { protectiveOrderNote: doc.protectiveOrderNote } : {}),
   };
 }
 
@@ -91,10 +97,14 @@ export class DocumentsService {
   listMatterDocuments(actor: Actor, matterId: string): DocumentSummary[] {
     requireCaseFileRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-    return this.#store.listByMatter(matterId).map(summarize);
+    return this.#store.listByMatter(matterId).map(summarizeDocument);
   }
 
-  upload(actor: Actor, matterId: string, params: { fileName: string; contentType: string; content: string }): DocumentSummary {
+  upload(
+    actor: Actor,
+    matterId: string,
+    params: { fileName: string; contentType: string; content: string; protectiveOrder?: boolean; protectiveOrderNote?: string },
+  ): DocumentSummary {
     requireCaseFileRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
     if (!params.fileName.trim()) throw new Error("fileName is required");
@@ -108,6 +118,9 @@ export class DocumentsService {
       contentType: params.contentType || "application/octet-stream",
       content: params.content,
       uploadedBy: actor.id,
+      ...(params.protectiveOrder
+        ? { protectiveOrder: true, ...(params.protectiveOrderNote !== undefined ? { protectiveOrderNote: params.protectiveOrderNote } : {}) }
+        : {}),
     });
     // `AccessControl.authorize` already logs that this actor reached the
     // matter; this records the specific file, because "who put this in
@@ -116,9 +129,9 @@ export class DocumentsService {
       actor,
       matterId,
       action: "document_uploaded",
-      detail: `document=${doc.id} name=${doc.fileName} bytes=${size} contentType=${doc.contentType}`,
+      detail: `document=${doc.id} name=${doc.fileName} bytes=${size} contentType=${doc.contentType}${doc.protectiveOrder ? " protectiveOrder=yes" : ""}`,
     });
-    return summarize(doc);
+    return summarizeDocument(doc);
   }
 
   /** Includes the base64 content, for download — everything else deals in `DocumentSummary` only. */
@@ -126,7 +139,7 @@ export class DocumentsService {
     requireCaseFileRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
     const doc = this.#requireMatterDocument(matterId, id);
-    return { ...summarize(doc), content: doc.content };
+    return { ...summarizeDocument(doc), content: doc.content };
   }
 
   /**
@@ -147,7 +160,55 @@ export class DocumentsService {
       action: visible ? "document_shared_with_client" : "document_unshared_with_client",
       detail: `document=${id} name=${doc.fileName}`,
     });
-    return summarize(doc);
+    return summarizeDocument(doc);
+  }
+
+  /**
+   * Marks a file as protective-order material, or removes the mark.
+   * Marking only ever narrows where a file can go, so anyone who can reach
+   * the matter may do it — the paralegal who reads the production cover
+   * letter is usually first to know. Removing it means deciding the order
+   * allows what it used to stop, so that is attorney-only and needs a
+   * reason (the order was vacated, it covers only part of the
+   * production…). Both are audited; marking also withdraws client
+   * sharing, and says so.
+   */
+  setProtectiveOrder(actor: Actor, matterId: string, id: string, marked: boolean, note?: string): DocumentSummary {
+    requireCaseFileRole(actor);
+    this.#accessControl.authorize({ actor, matterId, category: "case_file" });
+    const before = this.#requireMatterDocument(matterId, id);
+    if (!marked) {
+      if (actor.role !== "attorney") {
+        throw new AccessDeniedError("only an attorney can remove a protective-order mark");
+      }
+      if (!before.protectiveOrder) return summarizeDocument(before);
+      const reason = normalizedProtectiveOrderNote(note);
+      if (!reason) throw new Error("say why the mark is coming off — for example, the order was vacated");
+      const { document } = this.#store.setProtectiveOrder(id, false);
+      this.#auditLog?.append({
+        actor,
+        matterId,
+        action: "document_protective_order_removed",
+        detail: `document=${id} name=${document.fileName} reason=${reason}${before.protectiveOrderNote ? ` previousNote=${before.protectiveOrderNote}` : ""}`,
+      });
+      return summarizeDocument(document);
+    }
+    const { document, unshared } = this.#store.setProtectiveOrder(id, true, note);
+    this.#auditLog?.append({
+      actor,
+      matterId,
+      action: "document_protective_order_marked",
+      detail: `document=${id} name=${document.fileName}${document.protectiveOrderNote ? ` note=${document.protectiveOrderNote}` : ""}${unshared ? " clientSharingWithdrawn=yes" : ""}`,
+    });
+    if (unshared) {
+      this.#auditLog?.append({
+        actor,
+        matterId,
+        action: "document_unshared_with_client",
+        detail: `document=${id} name=${document.fileName} reason=protective order`,
+      });
+    }
+    return summarizeDocument(document);
   }
 
   delete(actor: Actor, matterId: string, id: string): void {

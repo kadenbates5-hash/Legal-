@@ -11,6 +11,7 @@ import {
 } from "../core/deadline.js";
 import type { PracticeAreaModule } from "../config/practice-area.js";
 import type { Actor } from "../core/types.js";
+import { PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG } from "../core/protective-order.js";
 import type { UtilizationTracker } from "../core/utilization.js";
 
 /**
@@ -82,6 +83,12 @@ export interface DocumentReportRequest {
   /** Raw text pulled from the PDF (see integrations/pdf-text.ts) — never edited by this method, only wrapped in a report header. */
   extractedText: string;
   pageCount: number;
+  /**
+   * The source file is marked "protective order — no distribution"
+   * (`CaseDocument.protectiveOrder`). The report repeats what's in it, so
+   * it arrives carrying the protective-order review flag.
+   */
+  protectiveOrderMaterial?: boolean;
 }
 
 let workProductSequence = 0;
@@ -184,9 +191,12 @@ export class ParalegalDraftingSession {
     if (!request.extractedText.trim()) {
       throw new Error("no extractable text was found in this PDF — it may be a scanned/image-only document");
     }
-    const content = `Document analysis report — ${request.sourceFileName} (${request.pageCount} page${request.pageCount === 1 ? "" : "s"})\n\n${request.extractedText}`;
+    const heading = `Document analysis report — ${request.sourceFileName} (${request.pageCount} page${request.pageCount === 1 ? "" : "s"})`;
+    const marking = request.protectiveOrderMaterial ? "\nSource is protective-order material — no distribution.\n" : "";
+    const content = `${heading}\n${marking}\n${request.extractedText}`;
     const workProduct = this.#startDraft("document_report", content, `draft report from ${request.sourceFileName}`);
     workProduct.addFlag(PDF_EXTRACTION_REQUIRES_VERIFICATION_FLAG);
+    if (request.protectiveOrderMaterial) workProduct.addFlag(PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG);
     return workProduct;
   }
 

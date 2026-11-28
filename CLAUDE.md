@@ -354,6 +354,45 @@ was out of reach the same way. Now:
   flags more plea memos than the old rule did (every one where
   citizenship isn't recorded), never fewer.
 
+**Protective-order material is marked on the file, not only the draft.**
+§3 says documents "carry a metadata tag (e.g. 'protective order — no
+distribution') that the system checks before any drafting, copying, or
+sharing action". Only drafts had one (the review flag). Uploaded files,
+which is where discovery actually arrives, had nothing. So a production
+covered by an order could be shared to the client portal, or emailed to
+an outside signer through Signatures, with nothing to stop it.
+`CaseDocument.protectiveOrder` (with an optional one-line note: which
+order, what it allows) now does this:
+
+- *Sharing.* A marked file can't be shared with the client, and marking
+  one withdraws any sharing already in place, audited as
+  `document_unshared_with_client`. The portal also skips marked files on
+  its own, so an older or hand-edited state file can't expose one. It
+  can't be sent for signature. The client-file export keeps its record
+  but leaves out its contents, as it does for any draft still carrying
+  the protective-order flag, and the export's notice says why.
+- *Copying and drafting.* A condensed copy carries the mark and its
+  note. A report drafted from a marked PDF arrives with
+  `PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG`, so it can't be approved until
+  an attorney clears it.
+- *Who.* Anyone who can reach the matter can mark a file, at upload (a
+  checkbox) or later. Marking only narrows where it can go, and the
+  paralegal reading the production letter is usually first to know.
+  Removing the mark is attorney-only and needs a reason. Both are
+  audited (`document_protective_order_marked` / `_removed`).
+- The flag moved to `core/protective-order.ts`, since civil discovery is
+  produced under protective orders too. The criminal-law module
+  re-exports it under the same name and value. A refused action is a
+  409 (`ProtectiveOrderError`); `POST /api/documents/matters/:m/:id/
+  protective-order` takes `{ marked, note }`. The Cases panel shows a
+  badge, the note and the controls, and disables "Share with client"; the
+  Signatures picker lists a marked file as one that can't be sent.
+  `test/protective-order-documents.test.ts` pins every path.
+
+Staff can still open and download a marked file; the mark governs where
+it goes, not who at the firm reads it. That is the high-sensitivity
+tier's job, which isn't built yet (see "Not yet built").
+
 `src/core/document-store.ts` — `DocumentStore`, a registry of uploaded
 case documents (a contract, exhibit, or scanned form a paralegal names and
 stores against a matter) — separate from `WorkProductStore`'s
@@ -4461,6 +4500,12 @@ above). Still open:
   two-factor authentication, and adding/disabling users after the
   one-time boot-time seed are all built (see "Real authentication"
   above)
+- The spec's **high-sensitivity data tier** (§3: cooperating-witness and
+  informant material, "access-restricted beyond standard
+  matter-scoping"). `AccessControl` has the `high_sensitivity` category
+  and a per-assignment grant, but nothing is stored in that tier yet: no
+  document, draft or record can be placed in it, so a paralegal assigned
+  to a matter reads everything on it
 - A normalized relational schema for the Postgres adapter, if this ever
   needs to scale past what one JSON blob per deployment comfortably
   handles (see "Persistence" above) — a bigger redesign, deliberately not

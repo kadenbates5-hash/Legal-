@@ -356,6 +356,13 @@ export class ESignatureService {
       if (doc.contentType !== "application/pdf") {
         throw new EsignatureError(`'${doc.fileName}' is not a PDF — only a PDF document can be sent for signature`);
       }
+      // Signers are outside the firm and the file is emailed to them: that
+      // is distribution, which the mark exists to stop.
+      if (doc.protectiveOrder) {
+        throw new EsignatureError(
+          `'${doc.fileName}' is marked as protective-order material, so it can't be sent out for signature. An attorney can remove the mark if the order allows it.`,
+        );
+      }
       const bytes = Buffer.from(doc.content, "base64");
       if (!(await canStampPdf(bytes))) {
         throw new EsignatureError(

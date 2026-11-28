@@ -64,6 +64,9 @@ export class PdfReportService {
       sourceFileName: doc.fileName,
       extractedText: text,
       pageCount,
+      // Drafting from protected material: the report says what the file
+      // says, so it carries the mark into review.
+      ...(doc.protectiveOrder ? { protectiveOrderMaterial: true } : {}),
     });
   }
 
@@ -87,6 +90,10 @@ export class PdfReportService {
       fileName: condensedName,
       contentType: PDF_CONTENT_TYPE,
       content: data.toString("base64"),
+      // A copy of protected material is protected material.
+      ...(doc.protectiveOrder
+        ? { protectiveOrder: true, ...(doc.protectiveOrderNote ? { protectiveOrderNote: doc.protectiveOrderNote } : {}) }
+        : {}),
     });
     return { originalDocument: doc, condensedDocument, originalBytes, condensedBytes };
   }

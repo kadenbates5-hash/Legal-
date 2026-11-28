@@ -1,6 +1,7 @@
 import type { PracticeAreaModule } from "../../config/practice-area.js";
 import type { EscalationSignals } from "../../core/escalation.js";
 import type { WorkProduct } from "../../core/review-gate.js";
+import { PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG } from "../../core/protective-order.js";
 
 /**
  * Criminal law practice-area module — the pilot. §7 open item #2: a
@@ -11,7 +12,8 @@ import type { WorkProduct } from "../../core/review-gate.js";
  * status."
  */
 export const PADILLA_ADVISORY_FLAG = "padilla_advisory_required";
-export const PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG = "protective_order_no_distribution";
+/** Defined in core (it marks uploaded documents too); re-exported here under its original name. */
+export { PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG };
 
 export const criminalLawModule: PracticeAreaModule = {
   id: "criminal-law",

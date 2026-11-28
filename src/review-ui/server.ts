@@ -47,6 +47,7 @@ import { InvoicingError, type LineItemSource, type PaymentMethod } from "../core
 import { PayrollError } from "../core/payroll.js";
 import { TrustAccountingError, type TrustEntryType } from "../core/trust-ledger.js";
 import { EsignatureError } from "../core/esignature.js";
+import { ProtectiveOrderError } from "../core/protective-order.js";
 import type { ESignatureService } from "./esignature-service.js";
 import { INTAKE_SCENARIOS } from "./intake-scenarios.js";
 import { partyRoleFrom, type ClientCitizenship, type MatterStatus, type PartyRole } from "../core/matters.js";
@@ -409,6 +410,7 @@ function errorStatus(err: unknown): number {
     return /must be|is required|needs a|does not look like/.test(err.message) ? 400 : 409;
   }
   if (err instanceof MatterClosingError) return 409;
+  if (err instanceof ProtectiveOrderError) return 409;
   if (err instanceof PayrollError) return 400;
   if (err instanceof TimeClockError) {
     // The error says which it is; "already clocked in" / "already posted"
@@ -2221,6 +2223,8 @@ async function handleDocumentsRequest(
       fileName: String(body["fileName"] ?? ""),
       contentType: String(body["contentType"] ?? ""),
       content: String(body["content"] ?? ""),
+      ...(body["protectiveOrder"] === true ? { protectiveOrder: true } : {}),
+      ...(typeof body["protectiveOrderNote"] === "string" ? { protectiveOrderNote: body["protectiveOrderNote"] } : {}),
     });
     sendJson(res, 200, result);
     onMutated?.();
@@ -2248,6 +2252,16 @@ async function handleDocumentsRequest(
   if (segments.length === 4 && segments[3] === "client-visibility" && req.method === "POST") {
     const body = await readJsonBody(req);
     const result = documents.setClientVisibility(actor, matterId, id, body["visible"] === true);
+    sendJson(res, 200, result);
+    onMutated?.();
+    return;
+  }
+
+  if (segments.length === 4 && segments[3] === "protective-order" && req.method === "POST") {
+    const body = await readJsonBody(req);
+    if (typeof body["marked"] !== "boolean") throw new Error("say whether the file is marked: marked must be true or false");
+    const note = typeof body["note"] === "string" ? body["note"] : undefined;
+    const result = documents.setProtectiveOrder(actor, matterId, id, body["marked"], note);
     sendJson(res, 200, result);
     onMutated?.();
     return;

@@ -7,6 +7,14 @@ import type { DocumentStore, CaseDocument } from "../core/document-store.js";
 import type { ResearchLibrary, SavedReference } from "../core/research-library.js";
 import type { BillingHoursStore, BillingHoursEntry } from "../core/billing-hours.js";
 import type { TrustLedger, TrustEntry } from "../core/trust-ledger.js";
+import { PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG } from "../core/protective-order.js";
+
+/** Why an item's contents aren't in the bundle. Its record is, so the attorney knows it exists. */
+const WITHHELD_PROTECTIVE_ORDER =
+  "Withheld: marked protective order — no distribution. Check what the order allows before producing it.";
+
+/** A document as exported: its record, and its bytes unless they were withheld. */
+export type ExportedDocument = Omit<CaseDocument, "content"> & { content: string | null; withheld?: string };
 
 /**
  * Exports everything the firm holds for one matter as a single bundle.
@@ -46,9 +54,10 @@ export interface ClientFileExport {
     kind: string;
     status: string;
     flags: string[];
-    content: string;
+    content: string | null;
+    withheld?: string;
   }[];
-  documents: CaseDocument[];
+  documents: ExportedDocument[];
   researchReferences: SavedReference[];
   billingHours: BillingHoursEntry[];
   trustLedger: { entries: TrustEntry[]; balanceCents: number };
@@ -58,7 +67,9 @@ export interface ClientFileExport {
 const EXPORT_NOTICE =
   "This bundle contains everything Docket holds for this matter, including internal firm work product and drafts " +
   "that were never released to the client. Whether those form part of the client's file — and whether a retaining " +
-  "lien applies — varies by jurisdiction. Review and withhold before producing this to anyone.";
+  "lien applies — varies by jurisdiction. Review and withhold before producing this to anyone. The contents of any " +
+  "document marked as protective-order material, and of any draft still carrying the protective-order flag, are " +
+  "left out: producing them, even to the client, may break the order.";
 
 export class ClientFileService {
   #accessControl: AccessControl;
@@ -99,25 +110,31 @@ export class ClientFileService {
     // single place where matter access is decided.
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
 
-    const workProducts = this.#workProducts.listByMatter(matterId).map((wp) => ({
-      id: wp.id,
-      kind: wp.kind,
-      status: wp.status,
-      flags: [...wp.flags],
-      content: wp.content,
-    }));
-    const documents = this.#documents.listByMatter(matterId);
+    // Spec §3: the protective-order mark is checked before any sharing
+    // action, and handing over a file is one. A draft whose flag an
+    // attorney has cleared was judged fit to go; one still carrying it
+    // wasn't.
+    const workProducts = this.#workProducts.listByMatter(matterId).map((wp) =>
+      wp.flags.has(PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG)
+        ? { id: wp.id, kind: wp.kind, status: wp.status, flags: [...wp.flags], content: null, withheld: WITHHELD_PROTECTIVE_ORDER }
+        : { id: wp.id, kind: wp.kind, status: wp.status, flags: [...wp.flags], content: wp.content },
+    );
+    const documents: ExportedDocument[] = this.#documents
+      .listByMatter(matterId)
+      .map((doc) => (doc.protectiveOrder ? { ...doc, content: null, withheld: WITHHELD_PROTECTIVE_ORDER } : { ...doc }));
     const researchReferences = this.#research.listByMatter(matterId);
     const billingHours = this.#billing.listByMatter(matterId);
     const trustEntries = this.#trust.listForMatter(matterId);
 
-    const counts = {
+    const counts: Record<string, number> = {
       workProducts: workProducts.length,
       documents: documents.length,
       researchReferences: researchReferences.length,
       billingHours: billingHours.length,
       trustEntries: trustEntries.length,
     };
+    const withheld = documents.filter((d) => d.withheld).length + workProducts.filter((wp) => wp.withheld).length;
+    if (withheld > 0) counts.withheldForProtectiveOrder = withheld;
 
     this.#auditLog.append({
       actor,

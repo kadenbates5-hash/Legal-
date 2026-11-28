@@ -591,6 +591,28 @@ async function loadUpcomingDeadlines() {
   }
 }
 
+/** Marks a case document as protective-order material, or (an attorney, with a reason) removes the mark. */
+async function setDocumentProtectiveOrder(matterId, doc, marked, note) {
+  showError("");
+  try {
+    const result = await api(`/api/documents/matters/${encodeURIComponent(matterId)}/${encodeURIComponent(doc.id)}/protective-order`, {
+      method: "POST",
+      body: JSON.stringify({ marked, note }),
+    });
+    await loadCaseDetail(matterId);
+    showToast(
+      marked
+        ? doc.visibleToClient && !result.visibleToClient
+          ? "Marked as protective-order material, and no longer shared with the client."
+          : "Marked as protective-order material."
+        : "Protective-order mark removed.",
+      "success",
+    );
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
 /** A colleague's display name, or their id if the directory hasn't loaded them. */
 function staffName(actorId) {
   return (Array.isArray(knownStaff) && knownStaff.find((m) => m.actorId === actorId)?.displayName) || actorId;
@@ -2662,6 +2684,7 @@ async function loadCaseDetail(matterId) {
           </label>
           <button class="btn primary" id="caseUploadBtn">Upload</button>
         </div>
+        <label class="field checkbox"><input id="caseUploadProtective" type="checkbox" /> Produced under a protective order — no distribution</label>
         <div id="uploadLimitNote" class="meta"></div>
       </div>
       <div class="card">
@@ -2713,7 +2736,9 @@ async function loadCaseDetail(matterId) {
           const c = bundle.counts;
           showError(
             `Exported: ${c.workProducts} work product, ${c.documents} document(s), ${c.researchReferences} reference(s), ` +
-              `${c.billingHours} time entr(ies), ${c.trustEntries} trust entr(ies). Review before producing — see the notice in the file.`,
+              `${c.billingHours} time entr(ies), ${c.trustEntries} trust entr(ies).` +
+              (c.withheldForProtectiveOrder ? ` Contents left out for ${c.withheldForProtectiveOrder} protective-order item(s).` : "") +
+              " Review before producing — see the notice in the file.",
           );
         } catch (err) {
           showError(err.message);
@@ -2738,7 +2763,13 @@ async function loadCaseDetail(matterId) {
         <span class="badge">${formatBytes(doc.size)}</span>
         ${doc.visibleToClient ? `<span class="badge approved">shared with client</span>` : ""}
         ${doc.uploadedByClient ? `<span class="badge pending_review">submitted by client</span>` : ""}
-        <div class="meta">Uploaded by ${escapeHtml(doc.uploadedBy)} on ${new Date(doc.uploadedAt).toLocaleString()}</div>`;
+        ${doc.protectiveOrder ? `<span class="badge rejected">protective order — no distribution</span>` : ""}
+        <div class="meta">Uploaded by ${escapeHtml(doc.uploadedBy)} on ${new Date(doc.uploadedAt).toLocaleString()}</div>
+        ${
+          doc.protectiveOrder
+            ? `<div class="meta-tight">${escapeHtml(doc.protectiveOrderNote || "Not shared with the client, not sent for signature, and left out of the client-file export.")}</div>`
+            : ""
+        }`;
       const downloadBtn = mkButton("Download", () => downloadDocument(matterId, doc));
       li.appendChild(document.createElement("br"));
       li.appendChild(downloadBtn);
@@ -2755,7 +2786,29 @@ async function loadCaseDetail(matterId) {
           showError(err.message);
         }
       });
+      // A marked file can't be shared; the server refuses it too.
+      if (doc.protectiveOrder && !doc.visibleToClient) {
+        shareBtn.disabled = true;
+        shareBtn.title = "Marked as protective-order material";
+      }
       li.appendChild(shareBtn);
+      const markBtn = doc.protectiveOrder
+        ? currentRole === "attorney"
+          ? mkButton("Remove protective-order mark", async () => {
+              const reason = prompt(`Why is the mark coming off '${doc.fileName}'? (for example, the order was vacated)`);
+              if (!reason || !reason.trim()) return;
+              await setDocumentProtectiveOrder(matterId, doc, false, reason);
+            })
+          : null
+        : mkButton("Mark protective order", async () => {
+            const note = prompt(
+              `Mark '${doc.fileName}' as protective-order material? It won't be shared with the client or sent for signature, and any sharing now is withdrawn.\n\nOptional note — which order, what it allows:`,
+              "",
+            );
+            if (note === null) return;
+            await setDocumentProtectiveOrder(matterId, doc, true, note);
+          });
+      if (markBtn) li.appendChild(markBtn);
       if (isPdf) {
         const draftReportBtn = mkButton("Draft report from this PDF", async () => {
           showError("");
@@ -2817,9 +2870,10 @@ async function loadCaseDetail(matterId) {
           reader.onerror = () => reject(new Error("could not read file"));
           reader.readAsDataURL(file);
         });
+        const protectiveOrder = document.getElementById("caseUploadProtective").checked;
         await api(`/api/documents/matters/${encodeURIComponent(matterId)}`, {
           method: "POST",
-          body: JSON.stringify({ fileName: file.name, contentType: file.type, content }),
+          body: JSON.stringify({ fileName: file.name, contentType: file.type, content, ...(protectiveOrder ? { protectiveOrder: true } : {}) }),
         });
         await loadCases();
         await loadCaseDetail(matterId);
@@ -2872,7 +2926,12 @@ function renderSigSourceOptions() {
   const kind = document.getElementById("sigSourceKind").value;
   const select = document.getElementById("sigSourceId");
   select.innerHTML = "";
-  const options = kind === "document" ? sigDocuments.map((d) => ({ id: d.id, label: d.fileName })) : sigReleasedDrafts.map((d) => ({ id: d.id, label: `${d.kind} (${d.id})` }));
+  // A file marked as protective-order material stays listed, so nobody
+  // wonders where it went, but can't be picked: the server refuses it.
+  const options =
+    kind === "document"
+      ? sigDocuments.map((d) => ({ id: d.id, label: d.protectiveOrder ? `${d.fileName} — protective order, can't be sent` : d.fileName, disabled: d.protectiveOrder }))
+      : sigReleasedDrafts.map((d) => ({ id: d.id, label: `${d.kind} (${d.id})`, disabled: false }));
   if (options.length === 0) {
     select.innerHTML = `<option value="">${kind === "document" ? "No uploaded PDFs on this matter" : "No released drafts on this matter"}</option>`;
     return;
@@ -2881,7 +2940,12 @@ function renderSigSourceOptions() {
     const el = document.createElement("option");
     el.value = opt.id;
     el.textContent = opt.label;
+    el.disabled = opt.disabled;
     select.appendChild(el);
+  }
+  if (select.selectedOptions[0]?.disabled) {
+    const usable = [...select.options].find((o) => !o.disabled);
+    if (usable) usable.selected = true;
   }
 }
 

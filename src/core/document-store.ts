@@ -1,3 +1,5 @@
+import { MAX_PROTECTIVE_ORDER_NOTE_LENGTH, ProtectiveOrderError } from "./protective-order.js";
+
 /**
  * Central in-memory registry of uploaded case documents — the place a
  * paralegal or attorney stores a named file (a contract, exhibit, scanned
@@ -44,6 +46,32 @@ export interface CaseDocument {
    * reasoning as `RESEARCH_REQUIRES_VERIFICATION_FLAG`.
    */
   uploadedByClient: boolean;
+  /**
+   * "Protective order — no distribution" (spec §3). Discovery produced
+   * under a protective order can't go wherever a document can: while this
+   * is set the file can't be shared with the client portal (marking it
+   * withdraws any sharing already in place) or sent out for signature, a
+   * condensed copy carries the mark too, a report drafted from it arrives
+   * with the protective-order review flag, and the client-file export
+   * withholds its contents. Anyone who can reach the matter can mark a
+   * file; removing the mark is an attorney's call
+   * (`DocumentsService.setProtectiveOrder`). Absent on snapshots written
+   * before the tag existed, read as unmarked.
+   */
+  protectiveOrder: boolean;
+  /** Which order, and what it allows — shown wherever the mark is. */
+  protectiveOrderNote?: string;
+}
+
+/** A protective-order note on one line, at most `MAX_PROTECTIVE_ORDER_NOTE_LENGTH` characters; empty means none. */
+export function normalizedProtectiveOrderNote(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new Error("a protective-order note must be text");
+  const note = value.replace(/\s+/g, " ").trim();
+  if (note.length > MAX_PROTECTIVE_ORDER_NOTE_LENGTH) {
+    throw new Error(`a protective-order note can be at most ${MAX_PROTECTIVE_ORDER_NOTE_LENGTH} characters`);
+  }
+  return note || undefined;
 }
 
 /**
@@ -100,10 +128,14 @@ export class DocumentStore {
     content: string;
     uploadedBy: string;
     uploadedByClient?: boolean;
+    protectiveOrder?: boolean;
+    protectiveOrderNote?: string;
   }): CaseDocument {
     const fileName = normalizedFileName(params.fileName);
     if (!fileName) throw new Error("fileName is required");
     const content = normalizedBase64(params.content);
+    const protectiveOrder = params.protectiveOrder === true;
+    const protectiveOrderNote = protectiveOrder ? normalizedProtectiveOrderNote(params.protectiveOrderNote) : undefined;
     const document: CaseDocument = {
       id: `doc_${this.#nextId++}`,
       matterId: params.matterId,
@@ -113,8 +145,10 @@ export class DocumentStore {
       size: Buffer.byteLength(content, "base64"),
       uploadedBy: params.uploadedBy,
       uploadedAt: new Date().toISOString(),
-      visibleToClient: params.uploadedByClient ?? false,
+      visibleToClient: (params.uploadedByClient ?? false) && !protectiveOrder,
       uploadedByClient: params.uploadedByClient ?? false,
+      protectiveOrder,
+      ...(protectiveOrderNote ? { protectiveOrderNote } : {}),
     };
     this.#byId.set(document.id, document);
     return document;
@@ -128,9 +162,36 @@ export class DocumentStore {
   setClientVisibility(id: string, visible: boolean): CaseDocument {
     const doc = this.#byId.get(id);
     if (!doc) throw new Error(`no document '${id}'`);
+    if (visible && doc.protectiveOrder) {
+      throw new ProtectiveOrderError(
+        `'${doc.fileName}' is marked as protective-order material, so it can't be shared with the client. An attorney can remove the mark if the order allows it.`,
+      );
+    }
     const updated = { ...doc, visibleToClient: visible };
     this.#byId.set(id, updated);
     return updated;
+  }
+
+  /**
+   * Marks or unmarks a file as protective-order material. Marking also
+   * withdraws client-portal sharing, since a file the client can still
+   * open isn't one the mark protects. Who may do which is
+   * `DocumentsService`'s call.
+   */
+  setProtectiveOrder(id: string, marked: boolean, note?: string): { document: CaseDocument; unshared: boolean } {
+    const doc = this.#byId.get(id);
+    if (!doc) throw new Error(`no document '${id}'`);
+    const unshared = marked && doc.visibleToClient;
+    const { protectiveOrderNote: _previous, ...rest } = doc;
+    const cleanNote = marked ? normalizedProtectiveOrderNote(note) : undefined;
+    const updated: CaseDocument = {
+      ...rest,
+      protectiveOrder: marked,
+      visibleToClient: marked ? false : doc.visibleToClient,
+      ...(cleanNote ? { protectiveOrderNote: cleanNote } : {}),
+    };
+    this.#byId.set(id, updated);
+    return { document: updated, unshared };
   }
 
   listAll(): CaseDocument[] {
@@ -156,7 +217,14 @@ export class DocumentStore {
       // `visibleToClient`/`uploadedByClient` may be absent on a snapshot
       // predating client accounts/client uploads — default to false, same
       // as a freshly staff-uploaded file.
-      store.#byId.set(doc.id, { ...doc, visibleToClient: doc.visibleToClient ?? false, uploadedByClient: doc.uploadedByClient ?? false });
+      const protectiveOrder = doc.protectiveOrder === true;
+      store.#byId.set(doc.id, {
+        ...doc,
+        // A marked file is never shared, whatever an older or hand-edited state file says.
+        visibleToClient: (doc.visibleToClient ?? false) && !protectiveOrder,
+        uploadedByClient: doc.uploadedByClient ?? false,
+        protectiveOrder,
+      });
       const num = Number(doc.id.replace(/^doc_/, ""));
       if (Number.isFinite(num) && num > maxId) maxId = num;
     }

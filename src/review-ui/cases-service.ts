@@ -2,10 +2,9 @@ import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AccessControl } from "../core/access-control.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
 import type { WorkProduct } from "../core/review-gate.js";
-import type { CaseDocument } from "../core/document-store.js";
 import type { DocumentStore } from "../core/document-store.js";
 import type { WorkProductSummary } from "./drafting-service.js";
-import type { DocumentSummary } from "./documents-service.js";
+import { summarizeDocument, type DocumentSummary } from "./documents-service.js";
 
 /**
  * Backs Docket's "Cases" panel: a clickable list of matters (there's no
@@ -36,20 +35,6 @@ function requireCaseFileRole(actor: Actor): void {
 
 function summarizeWorkProduct(wp: WorkProduct): WorkProductSummary {
   return { id: wp.id, matterId: wp.matterId, kind: wp.kind, status: wp.status, flags: [...wp.flags] };
-}
-
-function summarizeDocument(doc: CaseDocument): DocumentSummary {
-  return {
-    id: doc.id,
-    matterId: doc.matterId,
-    fileName: doc.fileName,
-    contentType: doc.contentType,
-    size: doc.size,
-    uploadedBy: doc.uploadedBy,
-    uploadedAt: doc.uploadedAt,
-    visibleToClient: doc.visibleToClient,
-    uploadedByClient: doc.uploadedByClient,
-  };
 }
 
 export class CasesService {

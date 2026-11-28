@@ -177,7 +177,8 @@ export class ClientPortalService {
       ...(this.#invoicing ? { invoices: this.#invoicing.listForClient(actor, matterId) } : {}),
       documents: this.#documents
         .listByMatter(matterId)
-        .filter((doc) => doc.visibleToClient)
+        // A marked file is never shared, whatever its sharing flag says.
+        .filter((doc) => doc.visibleToClient && !doc.protectiveOrder)
         .map(summarizeDocument),
       paymentInstructions: this.#paymentInstructions,
     };
@@ -200,7 +201,7 @@ export class ClientPortalService {
     requireClient(actor);
     this.#accessControl.authorize({ actor, matterId, category: "client_portal" });
     const doc = this.#documents.get(documentId);
-    if (!doc || doc.matterId !== matterId || !doc.visibleToClient) {
+    if (!doc || doc.matterId !== matterId || !doc.visibleToClient || doc.protectiveOrder) {
       throw new Error(`no document '${documentId}' on matter '${matterId}'`);
     }
     return doc;
