@@ -45,6 +45,7 @@ describe("GET /api/capabilities", () => {
         publicBooking: false,
         speech: false,
         calendarConnection: false,
+        callFollowUps: false,
       });
     }
   });

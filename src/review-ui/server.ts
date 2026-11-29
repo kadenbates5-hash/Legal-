@@ -10,6 +10,7 @@ import type { DeadlineType } from "../core/deadline.js";
 import { SchedulingError, type AppointmentType, type SchedulingService } from "../core/scheduling.js";
 import { parseZonedInstant, zonedInstantProblem } from "../core/instant.js";
 import { BookingRequestError } from "../core/booking-requests.js";
+import type { CallFollowUpService } from "./call-follow-up-service.js";
 import type { BookingService } from "./booking-service.js";
 import type { ImportService } from "./import-service.js";
 import type { CalendarExportService } from "./calendar-export-service.js";
@@ -54,9 +55,10 @@ import type { ESignatureService } from "./esignature-service.js";
 import { INTAKE_SCENARIOS } from "./intake-scenarios.js";
 import { partyRoleFrom, type ClientCitizenship, type MatterStatus, type PartyRole } from "../core/matters.js";
 import { MatterClosingError } from "./matters-service.js";
-import type { VoiceCallSessions } from "../receptionist/voice-call-sessions.js";
+import type { VoiceCallSessions, VoiceLineReply } from "../receptionist/voice-call-sessions.js";
 import type { AudioClipStore } from "../receptionist/audio-clip-store.js";
-import { verifyTwilioSignature, twimlPlayThenRecord, twimlPlayThenHangup, downloadTwilioRecording } from "../integrations/twilio-voice.js";
+import { verifyTwilioSignature, twimlRespond, downloadTwilioRecording, isTwilioRecordingUrl } from "../integrations/twilio-voice.js";
+import { CallFollowUpError, callerNumberFrom } from "../core/call-follow-ups.js";
 import { verifyStripeSignature, parseCheckoutSessionCompletedEvent } from "../integrations/stripe-checkout.js";
 import type { UserRole } from "../core/auth.js";
 import type { EmailSender } from "../integrations/email-sender.js";
@@ -443,6 +445,7 @@ function errorStatus(err: unknown): number {
     if (err.message.startsWith("no appointment")) return 404;
     return err.kind === "invalid" ? 400 : 409;
   }
+  if (err instanceof CallFollowUpError) return { invalid: 400, not_found: 404, conflict: 409 }[err.kind];
   if (err instanceof BookingRequestError) {
     return { invalid: 400, not_found: 404, conflict: 409, busy: 429 }[err.kind];
   }
@@ -549,6 +552,13 @@ export interface TwilioVoiceConfig {
   authToken: string;
   /** The externally reachable base URL Twilio calls back to and fetches `<Play>` audio from (e.g. https://docket.example.com) — no trailing slash. */
   publicBaseUrl: string;
+  /**
+   * The firm's number (E.164) a handoff is put through to — an emergency,
+   * a crisis, or anything else the receptionist hands to a person. Without
+   * one the caller is told someone will call back, and the call is written
+   * down (`TWILIO_TRANSFER_NUMBER`).
+   */
+  transferNumber?: string;
 }
 
 /**
@@ -612,6 +622,8 @@ export interface ReviewServerOptions {
   esignature?: ESignatureService;
   /** Enables the public booking page's `/api/public/booking/*` routes (no session) and staff `/api/booking-requests*`. Absent means both 404. */
   booking?: BookingService;
+  /** Calls on the phone line that ended needing a person (`/api/call-follow-ups*`). Absent means 404. */
+  callFollowUps?: CallFollowUpService;
   /** Enables `/api/import/*` (the attorney-only Import panel). Absent means 404. */
   dataImport?: ImportService;
   /** Enables `GET /api/calendar/export.ics` (deadlines and appointments as a calendar file). Absent means 404. */
@@ -728,6 +740,7 @@ async function handleRequest(
     analytics,
     esignature,
     booking,
+    callFollowUps,
     dataImport,
     calendarExport,
     matterTimeline,
@@ -754,6 +767,11 @@ async function handleRequest(
 
   if (url.pathname.startsWith("/api/voice/")) {
     await handleVoiceRequest({ voiceCalls, audioClips, twilio }, req, res, url);
+    // A call's turns write to the audit log (every escalation) and may
+    // write a call to return. None of that was saved until some later
+    // request changed something, so a restart in between lost the record
+    // of an emergency call. A webhook is a mutation like any other.
+    if (req.method === "POST") onMutated?.();
     return;
   }
 
@@ -1122,6 +1140,7 @@ async function handleRequest(
         publicBooking: Boolean(booking),
         speech: Boolean(speech),
         calendarConnection: Boolean(calendarConnection),
+        callFollowUps: Boolean(callFollowUps),
       });
     } catch (err) {
       sendJson(res, errorStatus(err), { error: err instanceof Error ? err.message : "unknown error" });
@@ -1538,6 +1557,26 @@ async function handleRequest(
         return;
       }
       await handleResearchRequest(research, req, res, actor, url, onMutated);
+      return;
+    }
+
+    if (url.pathname === "/api/call-follow-ups" || url.pathname.startsWith("/api/call-follow-ups/")) {
+      if (!callFollowUps) {
+        sendJson(res, 404, { error: "the phone line is not configured on this server" });
+        return;
+      }
+      if (url.pathname === "/api/call-follow-ups" && req.method === "GET") {
+        sendJson(res, 200, callFollowUps.list(actor, url.searchParams.get("status") ?? undefined));
+        return;
+      }
+      const segments = pathSegments(url, /^\/api\/call-follow-ups\/?/);
+      if (segments.length === 2 && segments[1] === "resolve" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, callFollowUps.resolve(actor, segments[0]!, body["note"]));
+        onMutated?.();
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
       return;
     }
 
@@ -3424,16 +3463,39 @@ async function handleVoiceRequest(
     return;
   }
 
-  const recordingActionUrl = (callSid: string) => `${twilio.publicBaseUrl}/api/voice/twilio/${encodeURIComponent(callSid)}/recording`;
+  const callPath = (callSid: string, step: string) => `${twilio.publicBaseUrl}/api/voice/twilio/${encodeURIComponent(callSid)}/${step}`;
   const audioUrl = (clipId: string) => `${twilio.publicBaseUrl}/api/voice/audio/${clipId}`;
+  // The number the call came from, on every Twilio webhook. A withheld one
+  // is left out rather than recorded as a number nobody can call.
+  const callerNumber = callerNumberFrom(formParams["From"]);
 
-  // A downstream failure anywhere below (Voicebox unreachable, a recording
-  // download failing, an unexpected exception) still needs a valid TwiML
-  // response, or Twilio just plays its own generic error tone with no
-  // trace of what happened. Twilio's own `<Say>` is the one acceptable use
-  // of the carrier's built-in TTS in this file, reserved for this exact
-  // fallback path so a real error doesn't strand the caller silently.
-  const errorFallbackXml = `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Sorry, something went wrong. Please try calling again.</Say><Hangup /></Response>`;
+  // Speaks a reply — synthesized audio when there is some, otherwise
+  // Twilio's own voice — then listens, hangs up or transfers.
+  const respond = (callSid: string, reply: VoiceLineReply) => {
+    const clipId = Buffer.isBuffer(reply.audio) ? audioClips.store(reply.audio, "audio/wav") : undefined;
+    const then =
+      reply.next === "listen"
+        ? { kind: "listen" as const, recordingActionUrl: callPath(callSid, "recording") }
+        : reply.next === "transfer" && twilio.transferNumber
+          ? { kind: "transfer" as const, number: twilio.transferNumber, dialActionUrl: callPath(callSid, "dial-result") }
+          : { kind: "hangup" as const };
+    sendXml(res, 200, twimlRespond({ audioUrl: clipId ? audioUrl(clipId) : undefined, text: reply.text, then }));
+  };
+
+  // Anything that breaks below still has to answer with TwiML, or Twilio
+  // plays its own error tone. The call is ended and written down with what
+  // is known — the number and any triggers so far — and the caller hears
+  // that someone will call back, in Twilio's own voice (`<Say>`): the one
+  // place the carrier's voice is used, since what broke may be ours. If
+  // even that fails, a fixed line that still says how to get help.
+  const errorFallbackXml = `<?xml version="1.0" encoding="UTF-8"?><Response><Say>Sorry, something went wrong on our end. Please call us back. If anyone is in immediate danger, please hang up and call 911.</Say><Hangup /></Response>`;
+  const interrupted = (callSid: string, reason: "unheard" | "interrupted" = "interrupted") => {
+    try {
+      respond(callSid, voiceCalls.interrupted(callSid, { number: callerNumber, reason }));
+    } catch {
+      sendXml(res, 200, errorFallbackXml);
+    }
+  };
 
   if (url.pathname === "/api/voice/twilio/incoming") {
     const callSid = formParams["CallSid"];
@@ -3442,12 +3504,9 @@ async function handleVoiceRequest(
       return;
     }
     try {
-      const greetingAudio = (await voiceCalls.start(callSid)) as Buffer;
-      const clipId = audioClips.store(greetingAudio, "audio/wav");
-      sendXml(res, 200, twimlPlayThenRecord({ audioUrl: audioUrl(clipId), recordingActionUrl: recordingActionUrl(callSid) }));
+      respond(callSid, await voiceCalls.start(callSid, { number: callerNumber }));
     } catch {
-      voiceCalls.end(callSid);
-      sendXml(res, 200, errorFallbackXml);
+      interrupted(callSid);
     }
     return;
   }
@@ -3460,18 +3519,35 @@ async function handleVoiceRequest(
       sendJson(res, 400, { error: "RecordingUrl is required" });
       return;
     }
+    // The download carries the account's credentials, so it goes only to
+    // Twilio's own host; anything else is treated as a recording we
+    // couldn't hear, and nothing is fetched.
+    if (!isTwilioRecordingUrl(recordingUrl)) {
+      interrupted(callSid, "unheard");
+      return;
+    }
     try {
-      const audioBuffer = await downloadTwilioRecording({ recordingUrl, accountSid: twilio.accountSid, authToken: twilio.authToken });
-      const turn = await voiceCalls.handleTurn(callSid, { data: audioBuffer, mimeType: "audio/wav" });
-      const clipId = audioClips.store(turn.audioReply as Buffer, "audio/wav");
-      if (turn.done) {
-        sendXml(res, 200, twimlPlayThenHangup({ audioUrl: audioUrl(clipId) }));
-      } else {
-        sendXml(res, 200, twimlPlayThenRecord({ audioUrl: audioUrl(clipId), recordingActionUrl: recordingActionUrl(callSid) }));
-      }
+      const turn = await voiceCalls.handleTurn(
+        callSid,
+        async () => ({ data: await downloadTwilioRecording({ recordingUrl, accountSid: twilio.accountSid, authToken: twilio.authToken }), mimeType: "audio/wav" }),
+        // A retried webhook for the same recording gets the same answer
+        // rather than being taken as the caller's next reply.
+        formParams["RecordingSid"] ? { turnKey: formParams["RecordingSid"] } : undefined,
+      );
+      respond(callSid, turn);
     } catch {
-      voiceCalls.end(callSid);
-      sendXml(res, 200, errorFallbackXml);
+      interrupted(callSid);
+    }
+    return;
+  }
+
+  if (segments.length === 2 && segments[1] === "dial-result") {
+    const callSid = segments[0]!;
+    const status = formParams["DialCallStatus"] ?? "";
+    try {
+      respond(callSid, await voiceCalls.transferResult(callSid, status === "completed" || status === "answered"));
+    } catch {
+      interrupted(callSid);
     }
     return;
   }

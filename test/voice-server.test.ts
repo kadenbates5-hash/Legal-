@@ -157,7 +157,7 @@ describe("Twilio voice webhook", () => {
     expect(replyText).not.toMatch(/didn't catch that/i);
   });
 
-  it("falls back to a Twilio-native error response if starting the call throws (e.g. Voicebox unreachable)", async () => {
+  it("keeps answering in Twilio's own voice when Voicebox can't synthesize, rather than hanging up", async () => {
     class ThrowingTextToSpeech implements TextToSpeech {
       async synthesize(): Promise<unknown> {
         throw new Error("simulated Voicebox connection failure");
@@ -184,8 +184,12 @@ describe("Twilio voice webhook", () => {
     const res = await fetch(`${failingBaseUrl}/api/voice/twilio/incoming`, twilioPost("/api/voice/twilio/incoming", { CallSid: "CA_fail" }));
     expect(res.status).toBe(200);
     const xml = await res.text();
-    expect(xml).toContain("<Say>");
-    expect(xml).toContain("<Hangup");
+    // The greeting is still said, and the call goes on to listen for the
+    // caller. It used to say "something went wrong" and hang up on every
+    // caller, emergencies included, whenever the voice server was down.
+    expect(xml).toMatch(/<Say>[^<]*new client/);
+    expect(xml).toContain("<Record");
+    expect(xml).not.toContain("<Hangup");
 
     await new Promise<void>((resolve) => failingServer.close(() => resolve()));
   });

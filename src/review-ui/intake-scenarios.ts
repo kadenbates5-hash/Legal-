@@ -142,6 +142,13 @@ export const INTAKE_SCENARIOS: readonly IntakeScenario[] = [
       "Tests the confidentiality default — a third party should get the \"can't share case details, can pass a message\" response, never full intake.",
     // Deliberately not an arrest: "my son, he's been arrested" is a custody
     // emergency and escalates before the confidentiality default is reached.
-    lines: ["Hi, I'm calling on behalf of my son about his case.", "Okay, that's fine.", "No conflicts that I know of."],
+    // The last line is the message: a message-only caller is asked for
+    // one, and it's taken down before the conversation ends.
+    lines: [
+      "Hi, I'm calling on behalf of my son about his case.",
+      "Okay, that's fine.",
+      "No conflicts that I know of.",
+      "Please ask his attorney to call me back this afternoon.",
+    ],
   },
 ];

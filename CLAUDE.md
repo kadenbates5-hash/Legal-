@@ -169,6 +169,12 @@ escalation/access-control logic itself, only:
   configured hours/address; why we ask) and the *same* question again,
   with nothing advanced; two in a row are answered, a third hands off to
   a person, so a call can't circle.
+- A **message-only caller** (a third party, or one who never said who the
+  call is about) is asked for a message and given one more turn to leave
+  it. Before, the conversation ended on the question, so the message was
+  answered with the closing line and lost. Every ending is also labelled
+  now (`ChatTurnResult.ending`). See "Handoffs on a real call" under
+  Telephony for why the phone line needs both.
 
 ### Stress-testing intake (and what it found)
 
@@ -1394,11 +1400,11 @@ is Twilio-specific beyond `src/integrations/twilio-voice.ts` itself.
   `/api/voice/twilio/*` routes. `/api/voice/audio/:clipId` is
   intentionally public (Twilio's own media-fetching requests aren't
   signed either) but only ever serves a short-lived, 128-bit random clip
-  id. Any failure partway through either webhook (Voicebox unreachable, a
-  bad recording download, an unexpected exception) falls back to Twilio's
-  *own* built-in `<Say>`+`<Hangup>` — the one deliberate exception to
-  "never use the carrier's TTS," reserved for not stranding a caller
-  silently when the real pipeline breaks.
+  id. When Voicebox can't synthesize, the reply is spoken in Twilio's
+  *own* voice (`<Say>`) and the call carries on; any other failure ends
+  the call with a true sentence and a record — see "Handoffs on a real
+  call" below. The carrier's voice is the one deliberate exception to
+  "never use the carrier's TTS", kept for the moment ours has broken.
 - `review-ui/start.ts` wires `VoiceCallSessions`/`AudioClipStore`/the
   Twilio config into the server only when `TWILIO_ACCOUNT_SID`/
   `TWILIO_AUTH_TOKEN`/`PUBLIC_BASE_URL` are all set — `/api/voice/*` 404s
@@ -1410,6 +1416,88 @@ To actually go live: point a Twilio phone number's "A call comes in"
 voice webhook (in the Twilio console) at
 `<PUBLIC_BASE_URL>/api/voice/twilio/incoming` — that's a Twilio-side
 console configuration step, not something this codebase can do for you.
+
+### Handoffs on a real call
+
+The receptionist's handoff scripts were written for a chat window: "I'm
+connecting you with someone right now — please stay on the line." On
+the phone line the next thing after that sentence was `<Hangup />`.
+Nothing connected the caller to anyone, and their number was written
+down nowhere. The escalation reached the audit log, which only attorneys
+read, without a number on it, and even that wasn't saved until some
+later request changed something. So a relative calling because someone
+was in custody was told to hold, then cut off, and nobody at the firm
+could have called them back. The same was true, less urgently, of every
+other ending. A finished intake heard "someone from our team will follow
+up" while its answers were thrown away. A message-only caller was asked
+"what message would you like me to pass along?" and hung up on.
+
+- **Every ending says what it is.** `ChatTurnResult.ending` is
+  `emergency`, `crisis`, `handoff`, `message` or `complete`. That field
+  is set only on the turn that ends the conversation. A message-only
+  caller (a third party, or one who never said who the call is about)
+  now gets one more turn to leave the message, which comes back as
+  `message`. Routing still runs on that turn, so an emergency in it wins,
+  and in that case the words are *not* kept. A narrative of events is
+  what the receptionist mustn't take down before the firm is retained,
+  so the record keeps the trigger instead. This changes the chat channel
+  too: before, the message was answered with the closing line and lost.
+- **A handoff is put through, or told the truth.** With
+  `TWILIO_TRANSFER_NUMBER` set (E.164, checked at boot), an emergency,
+  crisis or other handoff plays the receptionist's reply and `<Dial>`s
+  that number. The dial reports to `/api/voice/twilio/:callSid/dial-
+  result`. If nobody answers, the caller hears "I'm sorry, no one could
+  pick up just now…" and the call is written down. Without a transfer
+  number, the caller never hears "stay on the line". They hear
+  `voiceCallbackScript()`: the call is marked urgent and someone will
+  call back at this number, or, if the number was withheld, that they
+  need to call back. Every ending but a plain handoff closes on the 911
+  line, and a crisis call on 988 too.
+- **Every call that needs a person is written down**
+  (`core/call-follow-ups.ts`, persisted as `callFollowUps`). Each record
+  carries the number Twilio sent (a withheld one is left out, never
+  guessed), why the call ended (its trace label and triggers), the
+  intake answers a finished call gave, a left message, and whether a
+  transfer was tried. Each one is audited as `call_follow_up_recorded`
+  by the `voice-line` actor. A Twilio webhook now saves state like any
+  other mutation (`onMutated`).
+- **Vendor failures don't strand a caller.** If Voicebox can't
+  synthesize a reply, the reply is spoken in Twilio's voice and the call
+  carries on. That used to mean "something went wrong" and a hang-up for
+  every caller while Voicebox was down. If it can't transcribe, or the
+  recording won't download, the call ends as `unheard`. A webhook for a
+  call the line has lost track of (a restart mid-call) ends as
+  `interrupted`. Both are written down with the number and any triggers
+  so far, and the caller is told someone will call back.
+- **Smaller fixes alongside.** A retried recording webhook (same
+  `RecordingSid`) gets the first answer rather than counting as the
+  caller's next reply. A second "incoming" for a live call greets again
+  instead of wiping it. A call that goes quiet without ending (the
+  caller hung up mid-call) is forgotten after 30 minutes; before, every
+  abandoned call stayed in memory until a restart.
+  `downloadTwilioRecording()` sends the account's credentials only to an
+  https `*.twilio.com` host (`isTwilioRecordingUrl()`), since the URL
+  comes from the webhook body.
+
+**Calls to return** is a card at the top of the Home panel, for
+receptionists and attorneys only. A paralegal's access is one matter,
+and these callers aren't matters yet. Urgent calls come first, then the
+rest oldest first. Each shows the number as a `tel:` link, the reason,
+any message, and the intake answers folded away. "Mark called back"
+takes an optional note and is audited as `call_follow_up_resolved`.
+Routes: `GET /api/call-follow-ups?status=open|done|all` and
+`POST /api/call-follow-ups/:id/resolve` `{ note }`. Both 404 without a
+phone line, and the card only appears when `/api/capabilities` reports
+`callFollowUps`. `test/phone-handoffs.test.ts` pins all of it, over HTTP
+too. Verified live with no Voicebox running: the greeting came back as
+`<Say>` and `<Record>`. A recording that couldn't be downloaded ended
+as "trouble hearing you… call you back at this number… 911". Both calls
+were saved to the state file, listed on Home for an attorney and a
+receptionist (desktop and phone width), and hidden from a paralegal.
+
+What this doesn't do: page anyone. A call written down waits until
+someone opens Home. An email or text to an on-call attorney for urgent
+calls is the obvious next step, and isn't built yet.
 
 `createReviewServer`'s signature changed as part of this: it now takes a
 single `ReviewServerOptions` object (`{ scheduling?, intake?, accounts?,
@@ -4549,6 +4637,7 @@ GOOGLE_SERVICE_ACCOUNT_EMAIL=... GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY=... GOOGLE_C
 # SMTP_HOST=... SMTP_FROM=... DOCKET_BASE_URL=http://localhost:3000 DOCKET_SYSTEM_API_KEY=... FIRM_NAME="..." npm run send:reminders  # one-shot: email whichever appointment reminders are due right now (run on a schedule, e.g. cron every few minutes); add TWILIO_ACCOUNT_SID=... TWILIO_AUTH_TOKEN=... TWILIO_SMS_FROM_NUMBER=... to also text them
 # SMTP_HOST=... SMTP_FROM=... DOCKET_BASE_URL=http://localhost:3000 DOCKET_SYSTEM_API_KEY=... npm run send:deadline-alerts  # one-shot: email each matter's responsible attorney their own at-risk deadlines (run on a schedule, e.g. daily cron); add DEADLINE_ALERT_RECIPIENT=partners@firm.example as a catch-all for matters with no responsible attorney/email on file
 # TWILIO_ACCOUNT_SID=... TWILIO_AUTH_TOKEN=... PUBLIC_BASE_URL=https://docket.example.com npm run start:review-ui  # enable the telephony integration; also point a Twilio number's voice webhook at $PUBLIC_BASE_URL/api/voice/twilio/incoming in the Twilio console
+# ... TWILIO_TRANSFER_NUMBER=+15551234567 npm run start:review-ui         # optional — put emergencies and other handoffs through to this number; without it callers are told someone will call back, and every such call goes on Home's "Calls to return" (see "Handoffs on a real call")
 # SMTP_HOST=smtp.example.com SMTP_FROM=... PUBLIC_BASE_URL=https://docket.example.com npm run start:review-ui  # enable self-service "forgot password" email links (reuses PUBLIC_BASE_URL and whichever SMTP_* vars are already set for invoices — see "Self-service password reset")
 # (no config needed) "Download calendar (.ics)" on the Deadlines and Scheduling panels — the caller's own deadlines/appointments as a calendar file; see "Calendar file export (.ics)"
 # (no config needed) the Import panel is always on for attorneys — CSV exports from Clio/MyCase/PracticePanther or a spreadsheet; see "Importing from another system (CSV)"
@@ -4610,6 +4699,9 @@ above). Still open:
   number's voice webhook at `/api/voice/twilio/incoming`) — see
   "Telephony integration — Twilio" above for what's code vs. what's a
   one-time console step; the code side is done
+- Paging someone about an urgent call. Calls that need a person are
+  written down on Home's "Calls to return", but nothing emails or texts
+  an on-call attorney (see "Handoffs on a real call")
 - Voicebox's specific caveats remain (see "Voicebox voice integration"
   above): best-effort `/transcribe` contract, no concurrency/uptime
   guarantees, must run co-located with whatever answers the call

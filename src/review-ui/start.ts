@@ -60,6 +60,7 @@ import { MultiAnchorTarget, type AuditAnchorTarget } from "../core/audit-anchor.
 import { EmailAnchorTarget, FileAnchorTarget } from "../integrations/audit-anchor-targets.js";
 import { ESignatureService } from "./esignature-service.js";
 import { BookingService } from "./booking-service.js";
+import { CallFollowUpService } from "./call-follow-up-service.js";
 import type { ReviewServerOptions } from "./server.js";
 
 /**
@@ -867,7 +868,17 @@ const TWILIO_ACCOUNT_SID = process.env["TWILIO_ACCOUNT_SID"];
 const TWILIO_AUTH_TOKEN = process.env["TWILIO_AUTH_TOKEN"];
 const VOICEBOX_BASE_URL = process.env["VOICEBOX_BASE_URL"];
 const VOICEBOX_PROFILE_ID = process.env["VOICEBOX_PROFILE_ID"];
-const voiceOptions: Pick<ReviewServerOptions, "voiceCalls" | "audioClips" | "twilio"> =
+/**
+ * The firm number a handoff is put through to (emergencies included).
+ * Optional: without it the caller is told someone will call back, and the
+ * call goes on the "Calls to return" list. A number Twilio can't dial
+ * would fail every transfer, so a malformed one stops the server.
+ */
+const TWILIO_TRANSFER_NUMBER = process.env["TWILIO_TRANSFER_NUMBER"]?.trim() || undefined;
+if (TWILIO_TRANSFER_NUMBER !== undefined && !/^\+[1-9]\d{6,14}$/.test(TWILIO_TRANSFER_NUMBER)) {
+  throw new Error(`TWILIO_TRANSFER_NUMBER must be a full international number such as +15551234567 (got "${TWILIO_TRANSFER_NUMBER}")`);
+}
+const voiceOptions: Pick<ReviewServerOptions, "voiceCalls" | "audioClips" | "twilio" | "callFollowUps"> =
   TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && PUBLIC_BASE_URL
     ? {
         voiceCalls: new VoiceCallSessions({
@@ -882,9 +893,18 @@ const voiceOptions: Pick<ReviewServerOptions, "voiceCalls" | "audioClips" | "twi
           utilization: state.utilization,
           ...(firmConfig ? { firmConfig } : {}),
           timeZone: FIRM_TIME_ZONE,
+          followUps: state.callFollowUps,
+          canTransfer: TWILIO_TRANSFER_NUMBER !== undefined,
         }),
         audioClips: new AudioClipStore(),
-        twilio: { accountSid: TWILIO_ACCOUNT_SID, authToken: TWILIO_AUTH_TOKEN, publicBaseUrl: PUBLIC_BASE_URL.replace(/\/+$/, "") },
+        twilio: {
+          accountSid: TWILIO_ACCOUNT_SID,
+          authToken: TWILIO_AUTH_TOKEN,
+          publicBaseUrl: PUBLIC_BASE_URL.replace(/\/+$/, ""),
+          ...(TWILIO_TRANSFER_NUMBER ? { transferNumber: TWILIO_TRANSFER_NUMBER } : {}),
+        },
+        // Calls to return only exist where there's a phone line to take them.
+        callFollowUps: new CallFollowUpService({ store: state.callFollowUps, auditLog: state.auditLog }),
       }
     : {};
 
@@ -1098,6 +1118,11 @@ server.listen(port, () => {
   if (trustProxy) console.log("TRUST_PROXY is on — trusting X-Forwarded-Proto from the upstream proxy.");
   if (voiceOptions.twilio) {
     console.log(`Telephony integration active — point a Twilio phone number's voice webhook at ${PUBLIC_BASE_URL}/api/voice/twilio/incoming`);
+    console.log(
+      TWILIO_TRANSFER_NUMBER
+        ? "Handoffs on a call are put through to TWILIO_TRANSFER_NUMBER; a transfer nobody answers goes on the Calls to return list."
+        : "No TWILIO_TRANSFER_NUMBER: callers who need a person are told someone will call back, and go on the Calls to return list.",
+    );
   }
   if (assistant) console.log("Assistant panel active (ANTHROPIC_API_KEY set).");
   console.log(`The firm's days are counted in ${FIRM_TIME_ZONE} (set FIRM_TIME_ZONE to change).`);

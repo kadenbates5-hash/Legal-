@@ -204,9 +204,11 @@ describe("the gates under real answers", () => {
     unknown.handleMessage("hmm");
     unknown.handleMessage("yes");
     const end = unknown.handleMessage("nobody");
-    expect(end.done).toBe(true);
+    expect(end.done).toBe(false);
     expect(end.reply).not.toMatch(/can't share case details/);
     expect(end.reply).toMatch(/pass along/);
+    const left = unknown.handleMessage("tell Ms. Reyes I called");
+    expect(left).toMatchObject({ done: true, ending: "message", message: "tell Ms. Reyes I called" });
   });
 
   it("still treats 'someone else' as a third party, never as the client", () => {

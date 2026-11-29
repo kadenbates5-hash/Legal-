@@ -21,6 +21,7 @@ import { ClientMessageStore, type ClientMessage } from "../core/client-messages.
 import { CalendarConnectionStore, type CalendarConnection } from "../core/calendar-connections.js";
 import { ESignatureStore, type SignatureEnvelope } from "../core/esignature.js";
 import { BookingRequestStore, type BookingRequest } from "../core/booking-requests.js";
+import { CallFollowUpStore, type CallFollowUp } from "../core/call-follow-ups.js";
 import type { FirmConfig } from "../config/firm-config.js";
 import { fileStateStore, type StateStore } from "./state-store.js";
 
@@ -85,6 +86,7 @@ export interface SystemStateSnapshot {
   esignatures?: SignatureEnvelope[];
   /** Self-service booking requests from the public booking page (see core/booking-requests.ts). */
   bookingRequests?: BookingRequest[];
+  callFollowUps?: CallFollowUp[];
 }
 
 export interface SystemState {
@@ -112,6 +114,7 @@ export interface SystemState {
   calendarConnections: CalendarConnectionStore;
   esignatures: ESignatureStore;
   bookingRequests: BookingRequestStore;
+  callFollowUps: CallFollowUpStore;
 }
 
 export interface LoadSystemStateOptions {
@@ -147,6 +150,7 @@ function emptySnapshot(): SystemStateSnapshot {
     calendarConnections: [],
     esignatures: [],
     bookingRequests: [],
+    callFollowUps: [],
   };
 }
 
@@ -183,6 +187,7 @@ export async function loadSystemState(source: string | StateStore, options?: Loa
   const calendarConnections = CalendarConnectionStore.fromSnapshot(snapshot.calendarConnections ?? []);
   const esignatures = ESignatureStore.fromSnapshot(snapshot.esignatures ?? []);
   const bookingRequests = BookingRequestStore.fromSnapshot(snapshot.bookingRequests ?? []);
+  const callFollowUps = CallFollowUpStore.fromSnapshot(snapshot.callFollowUps ?? []);
   return {
     auditLog,
     auditAnchors: (snapshot.auditAnchors ?? []).map((a) => ({ ...a })),
@@ -207,6 +212,7 @@ export async function loadSystemState(source: string | StateStore, options?: Loa
     calendarConnections,
     esignatures,
     bookingRequests,
+    callFollowUps,
   };
 }
 
@@ -237,6 +243,7 @@ export async function saveSystemState(source: string | StateStore, state: System
     calendarConnections: state.calendarConnections.toSnapshot(),
     esignatures: state.esignatures.toSnapshot(),
     bookingRequests: state.bookingRequests.toSnapshot(),
+    callFollowUps: state.callFollowUps.toSnapshot(),
   };
   await resolveStore(source).write(snapshot);
 }

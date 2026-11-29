@@ -144,7 +144,14 @@ describe("receptionist chat agent", () => {
     session.handleMessage("okay");
     const result = session.handleMessage("no conflicts");
     expect(result.reply).toMatch(/can't share case details/i);
-    expect(result.done).toBe(true);
+    expect(result.reply).toMatch(/What message would you like me to pass along\?/);
+    // The conversation stays open for the message, then takes it down.
+    expect(result.done).toBe(false);
+    const left = session.handleMessage("Please have someone call me back about his hearing date.");
+    expect(left.done).toBe(true);
+    expect(left.ending).toBe("message");
+    expect(left.message).toBe("Please have someone call me back about his hearing date.");
+    expect(left.reply).toMatch(/pass that along/);
   });
 
   it("routes billing callers to a dedicated billing handoff, never intake questions or the third-party brush-off", () => {

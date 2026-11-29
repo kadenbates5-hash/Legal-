@@ -4525,6 +4525,100 @@ function statTile(n, label, { tone = "", panel = null } = {}) {
   return el;
 }
 
+/* ===== Calls to return (Home) ===== */
+const CALL_REASON_LABELS = {
+  emergency: "Emergency",
+  crisis: "Crisis",
+  handoff: "Asked for a person",
+  message: "Left a message",
+  complete: "New intake",
+  unheard: "Couldn't hear them",
+  interrupted: "Call cut off",
+};
+const CALL_TRANSFER_LABELS = {
+  not_configured: "no transfer line set up",
+  not_answered: "transfer not answered",
+  not_attempted: "",
+};
+
+/**
+ * The phone line's callers who were promised a person. Only on a server
+ * with a phone line, and only for the roles that return calls (the
+ * server refuses everyone else).
+ */
+async function loadCallFollowUps() {
+  const card = document.getElementById("callFollowUpsCard");
+  const list = document.getElementById("callFollowUpsList");
+  if (!card || !list) return;
+  await capabilitiesReady;
+  if (!capabilities?.callFollowUps || (currentRole !== "attorney" && currentRole !== "receptionist")) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const calls = await tryApi("/api/call-follow-ups");
+  list.innerHTML = "";
+  if (!calls) {
+    list.appendChild(listRow('<span class="meta-tight">Couldn\'t load calls to return just now.</span>'));
+    return;
+  }
+  if (calls.length === 0) {
+    list.innerHTML = emptyHero(ICON_CHECK, "No calls waiting", "Everyone the phone line promised a call back has been called.", { ok: true });
+    return;
+  }
+  for (const call of calls) list.appendChild(callFollowUpRow(call));
+}
+
+function callFollowUpRow(call) {
+  const when = new Date(call.receivedAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit", month: "short", day: "numeric" });
+  const number = call.callerNumber
+    ? `<a href="tel:${escapeHtml(call.callerNumber)}">${escapeHtml(call.callerNumber)}</a>`
+    : '<span class="badge rejected">number withheld</span>';
+  const transfer = CALL_TRANSFER_LABELS[call.transfer] || "";
+  const answers = call.answers.length
+    ? `<details class="call-answers"><summary>Intake answers (${call.answers.length})</summary><dl>${call.answers
+        .map((a) => `<dt>${escapeHtml(a.question)}</dt><dd>${escapeHtml(a.answer)}</dd>`)
+        .join("")}</dl></details>`
+    : "";
+  const row = listRow(
+    `<strong>${escapeHtml(CALL_REASON_LABELS[call.reason] || call.reason)}</strong>
+     ${call.urgent ? '<span class="badge rejected">urgent</span>' : ""}
+     ${number}
+     <div class="meta-tight">${escapeHtml(when)} · ${escapeHtml(call.summary)}${call.triggers.length ? ` · ${escapeHtml(call.triggers.join(", ").replace(/_/g, " "))}` : ""}${transfer ? ` · ${escapeHtml(transfer)}` : ""}</div>
+     ${call.message ? `<blockquote class="call-message">${escapeHtml(call.message)}</blockquote>` : ""}
+     ${answers}`,
+  );
+  if (call.urgent) row.classList.add("urgent-row");
+  const form = document.createElement("div");
+  form.className = "field-row call-done";
+  const note = document.createElement("input");
+  note.type = "text";
+  note.maxLength = 1000;
+  note.placeholder = "Note (optional): who called back, what was said";
+  note.setAttribute("aria-label", "Note about the call back");
+  // A withheld number can't be called back; it's done once it's been dealt with.
+  const done = mkButton(call.callerNumber ? "Mark called back" : "Mark done", async () => {
+    showError("");
+    done.disabled = true;
+    try {
+      await api(`/api/call-follow-ups/${encodeURIComponent(call.id)}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ note: note.value }),
+      });
+      showToast(call.callerNumber ? "Marked as called back." : "Marked as done.");
+      loadCallFollowUps();
+    } catch (err) {
+      done.disabled = false;
+      showError(err.message);
+    }
+  });
+  form.append(note, done);
+  row.appendChild(form);
+  return row;
+}
+
+document.getElementById("refreshCallFollowUps")?.addEventListener("click", loadCallFollowUps);
+
 function listRow(html) {
   const li = document.createElement("li");
   li.classList.add("static");
@@ -4677,6 +4771,7 @@ async function loadHome() {
   ]);
 
   renderGettingStarted({ isAttorney, cases, emailTransport });
+  loadCallFollowUps();
 
   stats.innerHTML = "";
   if (pending) stats.appendChild(statTile(pending.length, "awaiting your review", { tone: pending.length ? "alert" : "ok", panel: "queue" }));

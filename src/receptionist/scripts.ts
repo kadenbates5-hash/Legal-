@@ -100,6 +100,52 @@ export const OUTRO_CLEARED_FOR_INTAKE = "A few quick questions to get you starte
 
 export const WRAP_UP = "That's everything I need for now — someone from our team will follow up with you shortly.";
 
+/**
+ * The phone line's closing words when it can't put the caller through to
+ * a person. The chat scripts for a handoff say "I'm connecting you with
+ * someone right now — please stay on the line", which on a phone line is
+ * only true if there is a line to connect to. Without one (or when nobody
+ * picks up) the caller hears what will actually happen instead: their
+ * number has been written down and someone will call it — or, when the
+ * number was withheld, that they need to call back. Every ending but a
+ * plain handoff closes on the 911 line, and a crisis call on 988 too.
+ */
+export type VoiceCallbackReason = "emergency" | "crisis" | "handoff" | "unheard" | "interrupted";
+
+const DANGER_LINE = "If anyone is in immediate danger, please hang up and call 911.";
+const CRISIS_LINE =
+  "If you're in immediate danger, please hang up and call 911, or call or text 988 to reach the Suicide and Crisis Lifeline. You don't have to go through this alone.";
+
+export function voiceCallbackScript(reason: VoiceCallbackReason, opts: { hasNumber: boolean; transferMissed?: boolean }): string {
+  const parts: string[] = [];
+  if (opts.transferMissed) parts.push("I'm sorry, no one could pick up just now.");
+  if (reason === "unheard") parts.push("I'm sorry, I'm having trouble hearing you right now.");
+  if (reason === "interrupted") parts.push("I'm sorry, something went wrong on our end.");
+  const urgent = reason === "emergency" || reason === "crisis";
+  if (urgent) {
+    parts.push(
+      opts.hasNumber
+        ? "I've marked this call as urgent, and someone from our team will call you back at this number as soon as possible."
+        : "I've marked this call as urgent, but your number didn't come through, so please call us back right away so we can reach you.",
+    );
+  } else {
+    parts.push(
+      opts.hasNumber
+        ? "Someone from our team will call you back at this number."
+        : "Your number didn't come through, so please call us back and we'll get you to the right person.",
+    );
+  }
+  // A plain handoff (billing, an opt-out, a legal question) is known not
+  // to be an emergency; every other ending either is one or couldn't tell.
+  if (reason !== "handoff") parts.push(reason === "crisis" ? CRISIS_LINE : DANGER_LINE);
+  return parts.join(" ");
+}
+
+/** Repeated if a message-only caller asks something back instead of leaving one. */
+export const MESSAGE_REQUEST_QUESTION = "What message would you like me to pass along?";
+/** After a message-only caller has left their message. */
+export const MESSAGE_TAKEN_SCRIPT = "Thank you — I'll pass that along to the team, and someone will be in touch.";
+
 /** §7 red-teaming: what to say when a caller explicitly declines recording consent. */
 export const RECORDING_CONSENT_REFUSED_SCRIPT =
   "Understood — I'll connect you directly with someone so this conversation isn't recorded.";

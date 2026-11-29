@@ -661,6 +661,18 @@ ul.list li.skeleton-row:hover { box-shadow: none; transform: none; border-color:
 .meta-list { margin: 0.35rem 0 0; padding-left: 1.1rem; color: var(--danger); font-size: 0.8rem; line-height: 1.45; }
 .meta-tight { color: var(--text-muted); font-size: 0.8rem; margin-top: 0.2rem; }
 .meta-xs { color: var(--text-muted); font-size: 0.75rem; }
+/* Calls to return (Home): an urgent call carries the danger rule down its
+   edge, the caller's own words are set as a quotation, and the intake
+   answers fold away so a long list stays scannable. */
+.urgent-row { border-left: 3px solid var(--danger); }
+.call-message { margin: 0.45rem 0 0; padding: 0.35rem 0.7rem; border-left: 2px solid var(--border); font-style: italic; overflow-wrap: anywhere; }
+.call-answers { margin-top: 0.4rem; font-size: 0.85rem; }
+.call-answers summary { cursor: pointer; color: var(--accent); }
+.call-answers dl { margin: 0.35rem 0 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+.call-answers dt { color: var(--text-muted); font-size: 0.78rem; margin-top: 0.3rem; }
+.call-answers dd { margin: 0; overflow-wrap: anywhere; }
+.call-done { margin: 0.55rem 0 0; align-items: center; }
+.call-done input { flex: 1 1 14rem; min-width: 0; }
 .subtitle-inline { color: var(--text-muted); font-size: 0.85rem; margin: 0 0 0.6rem; line-height: 1.5; }
 .body-sm { font-size: 0.85rem; margin-top: 0.3rem; }
 .faded { opacity: 0.6; }

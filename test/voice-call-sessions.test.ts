@@ -33,16 +33,18 @@ function makeSessions() {
 describe("VoiceCallSessions", () => {
   it("starts a call and returns synthesized greeting audio", async () => {
     const sessions = makeSessions();
-    const audio = (await sessions.start("CA123")) as { spokenText: string };
-    expect(audio.spokenText).toMatch(/new client|existing client/i);
+    const greeting = await sessions.start("CA123");
+    expect((greeting.audio as { spokenText: string }).spokenText).toMatch(/new client|existing client/i);
+    expect(greeting.text).toMatch(/new client|existing client/i);
+    expect(greeting.next).toBe("listen");
   });
 
   it("drives a turn through the real router for an in-progress call", async () => {
     const sessions = makeSessions();
     await sessions.start("CA123");
     const turn = await sessions.handleTurn("CA123", "new client");
-    expect(turn.misheard).toBe(false);
-    expect(turn.done).toBe(false);
+    expect(turn.turn?.misheard).toBe(false);
+    expect(turn.next).toBe("listen");
   });
 
   it("throws for an unknown call id", async () => {
@@ -56,11 +58,11 @@ describe("VoiceCallSessions", () => {
     let turn = await sessions.handleTurn("CA123", "opt out");
     // Drive to completion if the first opt-out signal doesn't immediately end it — mirror voice-agent.test.ts's escalation flow expectations loosely by looping until done or a bound.
     let guard = 0;
-    while (!turn.done && guard < 5) {
+    while (turn.next === "listen" && guard < 5) {
       turn = await sessions.handleTurn("CA123", "opt out");
       guard++;
     }
-    expect(turn.done).toBe(true);
+    expect(turn.next).toBe("hangup");
     await expect(sessions.handleTurn("CA123", "hi")).rejects.toThrow(/no voice call session/);
   });
 
@@ -81,6 +83,6 @@ describe("VoiceCallSessions", () => {
     await expect(sessions.handleTurn("CA1", "hi")).rejects.toThrow(/no voice call session/);
     // CA2 never touched CA1's session, so it should still be live.
     const turn2 = await sessions.handleTurn("CA2", "existing client");
-    expect(turn2.misheard).toBe(false);
+    expect(turn2.turn?.misheard).toBe(false);
   });
 });

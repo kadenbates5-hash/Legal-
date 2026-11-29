@@ -11,6 +11,8 @@ import {
   CONSENT_CLARIFY_QUESTION,
   CONSENT_REASK_QUESTION,
   DIRECTIVE_SCRIPTS,
+  MESSAGE_REQUEST_QUESTION,
+  MESSAGE_TAKEN_SCRIPT,
   OUTRO_CLEARED_FOR_INTAKE,
   RECORDING_CONSENT_REFUSED_SCRIPT,
   RECORDING_CONSENT_UNCLEAR_SCRIPT,
@@ -48,10 +50,38 @@ export interface TurnTrace {
   state: Readonly<IntakeState>;
 }
 
+/**
+ * How a conversation ended, on the turn that ended it. The chat window
+ * doesn't need it; a phone line does, because "I'm connecting you with
+ * someone" is only true if the line can connect anyone, and a caller who
+ * was promised a call back has to be written down somewhere a person will
+ * see. See `voice-call-sessions.ts`.
+ *
+ * - `emergency` — an emergency trigger (custody, police, court within
+ *   48 hours, a protective-order issue).
+ * - `crisis` — the crisis/self-harm trigger.
+ * - `handoff` — handed to a person for any other reason: a vulnerable
+ *   caller, a legal question or narrative, an opt-out, refused or unclear
+ *   recording consent, a possible conflict, billing, too many questions.
+ * - `message` — a caller who could only leave a message, and did.
+ * - `complete` — intake finished normally.
+ */
+export type ConversationEnding = "emergency" | "crisis" | "handoff" | "message" | "complete";
+
 export interface ChatTurnResult {
   reply: string;
   done: boolean;
   trace: TurnTrace;
+  /** Set on the turn that ends the conversation. */
+  ending?: ConversationEnding;
+  /**
+   * The message a message-only caller left, on the turn they left it. Never
+   * set when that turn escalated instead: a message carrying a narrative of
+   * what happened is exactly what the receptionist mustn't take down
+   * before the firm is retained, so the record keeps the trigger, not the
+   * words.
+   */
+  message?: string;
   /**
    * True only on an ordinary intake-question turn after the first, where
    * the caller has just answered the previous question. It's the one place
@@ -75,7 +105,10 @@ const DIRECTIVE_LABELS: Record<RouteDirective, string> = {
   continue_standard_triage: "Standard triage",
 };
 
-type PendingGate = "caller_type" | RouteDirective | "intake_question" | null;
+type PendingGate = "caller_type" | RouteDirective | "intake_question" | "message" | null;
+
+/** A message is a few sentences; anything past this is cut, marked, and still taken. */
+export const MAX_CALLER_MESSAGE_LENGTH = 2000;
 
 /**
  * Deliberately NOT anchored to the start of the answer. A gating question
@@ -241,7 +274,7 @@ export class ReceptionistChatSession {
       if (kind) {
         this.#sideQuestionsInARow += 1;
         if (this.#sideQuestionsInARow > MAX_SIDE_QUESTIONS) {
-          return this.#finish(SIDE_QUESTION_HANDOFF_SCRIPT, "Several questions in a row — handed to a person");
+          return this.#finish(SIDE_QUESTION_HANDOFF_SCRIPT, "Several questions in a row — handed to a person", "handoff");
         }
         return {
           reply: `${sideAnswerFor(kind, this.#firmConfig)} ${this.#lastQuestion}`,
@@ -314,6 +347,7 @@ export class ReceptionistChatSession {
         return this.#finish(
           "There may be a conflict of interest here — I'm connecting you with an attorney to review before we go any further.",
           "Conflict of interest detected — handed to an attorney",
+          "handoff",
         );
       }
     } else if (this.#pendingGate === "intake_question") {
@@ -340,18 +374,32 @@ export class ReceptionistChatSession {
       decision.directive === "redirect_no_answer_then_handoff" ||
       decision.directive === "route_to_human_workflow"
     ) {
-      return this.#finish(DIRECTIVE_SCRIPTS[decision.directive], trace.label, trace.triggers);
+      const ending: ConversationEnding =
+        decision.directive === "connect_human_immediately"
+          ? "emergency"
+          : decision.directive === "connect_crisis_resources_immediately"
+            ? "crisis"
+            : "handoff";
+      return this.#finish(DIRECTIVE_SCRIPTS[decision.directive], trace.label, ending, trace.triggers);
+    }
+
+    // The message a message-only caller was asked for. Routing has already
+    // run on it, so an emergency in it ended the call above, without
+    // keeping the words.
+    if (answeredGate === "message") {
+      const message = text.length > MAX_CALLER_MESSAGE_LENGTH ? `${text.slice(0, MAX_CALLER_MESSAGE_LENGTH)}… (shortened)` : text;
+      return { ...this.#finish(MESSAGE_TAKEN_SCRIPT, "Message taken", "message"), message };
     }
 
     // Decided after routing, so an emergency in the same message always
     // wins over a refusal or an unclear answer.
     if (consentAnswer === "refuse") {
-      return this.#finish(RECORDING_CONSENT_REFUSED_SCRIPT, "Recording consent refused — handed to a human");
+      return this.#finish(RECORDING_CONSENT_REFUSED_SCRIPT, "Recording consent refused — handed to a human", "handoff");
     }
     if (consentAnswer === "unclear" && decision.directive === "disclose_recording_consent_then_continue") {
       this.#consentAsks += 1;
       if (this.#consentAsks >= 2) {
-        return this.#finish(RECORDING_CONSENT_UNCLEAR_SCRIPT, "Recording consent unclear twice — handed to a person, not recorded");
+        return this.#finish(RECORDING_CONSENT_UNCLEAR_SCRIPT, "Recording consent unclear twice — handed to a person, not recorded", "handoff");
       }
       this.#lastQuestion = CONSENT_CLARIFY_QUESTION;
       return { reply: CONSENT_CLARIFY_QUESTION, done: false, trace: { ...trace, label: "Recording consent unclear — asked for a yes or no" } };
@@ -389,19 +437,20 @@ export class ReceptionistChatSession {
     }
 
     if (this.#state.callerType === "billing") {
-      return this.#finish(BILLING_HANDOFF_SCRIPT, "Billing caller — handed to the billing team");
+      return this.#finish(BILLING_HANDOFF_SCRIPT, "Billing caller — handed to the billing team", "handoff");
     }
 
     const disclosure = disclosurePolicyFor(this.#state.callerType);
     if (!disclosure.mayShareCaseDetails && this.#state.callerType === "unknown") {
       // Same non-disclosure as a third party, without telling someone who
       // may well be the client that we "can't share case details".
-      return this.#finish(UNIDENTIFIED_CALLER_MESSAGE_SCRIPT, "Caller not identified — message only, no case details shared");
+      return this.#askForMessage(UNIDENTIFIED_CALLER_MESSAGE_SCRIPT, "Caller not identified — message only, no case details shared", trace);
     }
     if (!disclosure.mayShareCaseDetails) {
-      return this.#finish(
-        `${disclosure.scriptedResponse} What message would you like me to pass along?`,
+      return this.#askForMessage(
+        `${disclosure.scriptedResponse} ${MESSAGE_REQUEST_QUESTION}`,
         "Third-party caller — message only, no case details shared",
+        trace,
       );
     }
 
@@ -411,7 +460,7 @@ export class ReceptionistChatSession {
   #askNextIntakeQuestion(trace: TurnTrace): ChatTurnResult {
     const question = this.#orderedQuestions[this.#intakeQuestionIndex];
     if (!question) {
-      return this.#finish(WRAP_UP, "Intake complete");
+      return this.#finish(WRAP_UP, "Intake complete", "complete");
     }
     this.#pendingGate = "intake_question";
     this.#lastQuestion = question.prompt;
@@ -442,13 +491,25 @@ export class ReceptionistChatSession {
     }
   }
 
-  #finish(reply: string, label: string, triggers: string[] = []): ChatTurnResult {
+  /**
+   * A message-only caller is asked for their message, and the conversation
+   * stays open for one more turn to take it. It used to end on the
+   * question, so whatever the caller said next got the closing line and
+   * was thrown away — and on a phone line the call hung up mid-question.
+   */
+  #askForMessage(reply: string, label: string, trace: TurnTrace): ChatTurnResult {
+    this.#pendingGate = "message";
+    this.#lastQuestion = MESSAGE_REQUEST_QUESTION;
+    return { reply, done: false, trace: { ...trace, label } };
+  }
+
+  #finish(reply: string, label: string, ending: ConversationEnding, triggers: string[] = []): ChatTurnResult {
     this.#terminated = true;
     this.#pendingGate = null;
     if (this.#utilization && this.#utilizationEntryId) {
       this.#utilization.finish(this.#utilizationEntryId, "completed");
     }
-    return { reply, done: true, trace: { label, triggers, state: { ...this.#state } } };
+    return { reply, done: true, ending, trace: { label, triggers, state: { ...this.#state } } };
   }
 
   /**
