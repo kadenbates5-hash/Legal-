@@ -56,7 +56,7 @@ import { SimpleWebAuthnProvider } from "../integrations/webauthn-provider.js";
 import { UnconfiguredEmailSender, assertSafeEmailAddress, type EmailSender } from "../integrations/email-sender.js";
 import { assertSafePhoneNumber } from "../integrations/sms-sender.js";
 import { TwilioSmsSender } from "../integrations/twilio-sms.js";
-import { UrgentCallAlerter } from "../integrations/urgent-call-alerts.js";
+import { MAX_ESCALATE_AFTER_MINUTES, UrgentCallAlerter } from "../integrations/urgent-call-alerts.js";
 import { SmtpEmailSender } from "../integrations/smtp-email.js";
 import { PdfLibInvoicePdfRenderer } from "../integrations/invoice-pdf.js";
 import { MultiAnchorTarget, type AuditAnchorTarget } from "../core/audit-anchor.js";
@@ -895,37 +895,76 @@ function listFromEnv(name: string): string[] {
     .map((v) => v.trim())
     .filter(Boolean);
 }
-const URGENT_CALL_ALERT_EMAILS = listFromEnv("URGENT_CALL_ALERT_EMAILS").map((address) => {
-  try {
-    return assertSafeEmailAddress(address);
-  } catch {
-    throw new Error(`URGENT_CALL_ALERT_EMAILS has "${address}", which isn't an email address`);
+function emailListFromEnv(name: string): string[] {
+  return listFromEnv(name).map((address) => {
+    try {
+      return assertSafeEmailAddress(address);
+    } catch {
+      throw new Error(`${name} has "${address}", which isn't an email address`);
+    }
+  });
+}
+function smsListFromEnv(name: string): string[] {
+  return listFromEnv(name).map((number) => {
+    try {
+      return assertSafePhoneNumber(number);
+    } catch {
+      throw new Error(`${name} has "${number}", which isn't a full international number such as +15551234567`);
+    }
+  });
+}
+const URGENT_CALL_ALERT_EMAILS = emailListFromEnv("URGENT_CALL_ALERT_EMAILS");
+const URGENT_CALL_ALERT_SMS = smsListFromEnv("URGENT_CALL_ALERT_SMS");
+/**
+ * Escalation (see `integrations/urgent-call-alerts.ts`): who to page when
+ * an urgent call is still open this many minutes on. A list given without
+ * a time escalates after 15 minutes; a time given without a list pages
+ * the first list again.
+ */
+const URGENT_CALL_ESCALATION_EMAILS = emailListFromEnv("URGENT_CALL_ESCALATION_EMAILS");
+const URGENT_CALL_ESCALATION_SMS = smsListFromEnv("URGENT_CALL_ESCALATION_SMS");
+const URGENT_CALL_ESCALATE_AFTER_MINUTES = (() => {
+  const raw = process.env["URGENT_CALL_ESCALATE_AFTER_MINUTES"]?.trim();
+  if (!raw) return URGENT_CALL_ESCALATION_EMAILS.length > 0 || URGENT_CALL_ESCALATION_SMS.length > 0 ? 15 : undefined;
+  const minutes = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_ESCALATE_AFTER_MINUTES) {
+    throw new Error(`URGENT_CALL_ESCALATE_AFTER_MINUTES must be a whole number of minutes from 1 to ${MAX_ESCALATE_AFTER_MINUTES} (got "${raw}")`);
   }
-});
-const URGENT_CALL_ALERT_SMS = listFromEnv("URGENT_CALL_ALERT_SMS").map((number) => {
-  try {
-    return assertSafePhoneNumber(number);
-  } catch {
-    throw new Error(`URGENT_CALL_ALERT_SMS has "${number}", which isn't a full international number such as +15551234567`);
-  }
-});
-if (URGENT_CALL_ALERT_EMAILS.length > 0 && !emailSender.canSend) {
-  throw new Error("URGENT_CALL_ALERT_EMAILS needs a mail server to send through: set SMTP_HOST and SMTP_FROM too");
+  return minutes;
+})();
+const anyPagingEmail = URGENT_CALL_ALERT_EMAILS.length > 0 || URGENT_CALL_ESCALATION_EMAILS.length > 0;
+const anyPagingSms = URGENT_CALL_ALERT_SMS.length > 0 || URGENT_CALL_ESCALATION_SMS.length > 0;
+if (anyPagingEmail && !emailSender.canSend) {
+  throw new Error("URGENT_CALL_ALERT_EMAILS / URGENT_CALL_ESCALATION_EMAILS need a mail server to send through: set SMTP_HOST and SMTP_FROM too");
 }
 const TWILIO_SMS_FROM_NUMBER = process.env["TWILIO_SMS_FROM_NUMBER"]?.trim() || undefined;
-if (URGENT_CALL_ALERT_SMS.length > 0 && !(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER)) {
-  throw new Error("URGENT_CALL_ALERT_SMS needs Twilio to text through: set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_SMS_FROM_NUMBER too");
+if (anyPagingSms && !(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER)) {
+  throw new Error(
+    "URGENT_CALL_ALERT_SMS / URGENT_CALL_ESCALATION_SMS need Twilio to text through: set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_SMS_FROM_NUMBER too",
+  );
+}
+if (URGENT_CALL_ESCALATE_AFTER_MINUTES !== undefined && !anyPagingEmail && !anyPagingSms) {
+  throw new Error("URGENT_CALL_ESCALATE_AFTER_MINUTES is set, but nobody is listed to page: set URGENT_CALL_ALERT_EMAILS/_SMS or URGENT_CALL_ESCALATION_EMAILS/_SMS");
 }
 const urgentCallAlerter =
-  URGENT_CALL_ALERT_EMAILS.length > 0 || URGENT_CALL_ALERT_SMS.length > 0
+  anyPagingEmail || anyPagingSms
     ? new UrgentCallAlerter({
         store: state.callFollowUps,
         auditLog: state.auditLog,
-        ...(URGENT_CALL_ALERT_EMAILS.length > 0 ? { email: emailSender, emailTo: URGENT_CALL_ALERT_EMAILS } : {}),
-        ...(URGENT_CALL_ALERT_SMS.length > 0 && TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER
+        ...(anyPagingEmail ? { email: emailSender, emailTo: URGENT_CALL_ALERT_EMAILS } : {}),
+        ...(anyPagingSms && TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER
           ? {
               sms: new TwilioSmsSender({ accountSid: TWILIO_ACCOUNT_SID, authToken: TWILIO_AUTH_TOKEN, fromNumber: assertSafePhoneNumber(TWILIO_SMS_FROM_NUMBER) }),
               smsTo: URGENT_CALL_ALERT_SMS,
+            }
+          : {}),
+        ...(URGENT_CALL_ESCALATE_AFTER_MINUTES !== undefined
+          ? {
+              escalation: {
+                afterMinutes: URGENT_CALL_ESCALATE_AFTER_MINUTES,
+                emailTo: URGENT_CALL_ESCALATION_EMAILS,
+                smsTo: URGENT_CALL_ESCALATION_SMS,
+              },
             }
           : {}),
         ...(firmConfig?.firmName ? { firmName: firmConfig.firmName } : {}),
@@ -1188,8 +1227,18 @@ server.listen(port, () => {
         : "No TWILIO_TRANSFER_NUMBER: callers who need a person are told someone will call back, and go on the Calls to return list.",
     );
     if (urgentCallAlerter) {
-      const { email, sms } = urgentCallAlerter.summary;
-      console.log(`Urgent calls page ${email} by email and ${sms} by text (URGENT_CALL_ALERT_EMAILS / URGENT_CALL_ALERT_SMS).`);
+      const { email, sms, escalation } = urgentCallAlerter.summary;
+      console.log(`Urgent calls page ${email} by email and ${sms} by text (URGENT_CALL_ALERT_EMAILS / URGENT_CALL_ALERT_SMS); a failed page is retried once.`);
+      console.log(
+        escalation
+          ? escalation.samePeople
+            ? `One still open after ${escalation.afterMinutes} minute${escalation.afterMinutes === 1 ? "" : "s"} pages them again (URGENT_CALL_ESCALATE_AFTER_MINUTES).`
+            : `One still open after ${escalation.afterMinutes} minute${escalation.afterMinutes === 1 ? "" : "s"} also pages ${escalation.email} by email and ${escalation.sms} by text (URGENT_CALL_ESCALATION_EMAILS / _SMS).`
+          : "Unanswered urgent calls aren't escalated: set URGENT_CALL_ESCALATE_AFTER_MINUTES and/or URGENT_CALL_ESCALATION_EMAILS / _SMS.",
+      );
+      // Retries and escalations come from the stored calls, so a restart
+      // picks up where the last sweep left off.
+      setInterval(() => void urgentCallAlerter.sweep(), 60_000).unref();
     } else {
       console.log("Urgent calls page nobody: set URGENT_CALL_ALERT_EMAILS and/or URGENT_CALL_ALERT_SMS to be alerted.");
     }

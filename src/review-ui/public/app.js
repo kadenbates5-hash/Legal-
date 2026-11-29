@@ -4586,10 +4586,27 @@ function renderCallPaging(paging) {
     test.hidden = true;
     return;
   }
-  const ways = [];
-  if (paging.email) ways.push(`${paging.email} by email`);
-  if (paging.sms) ways.push(`${paging.sms} by text`);
-  status.textContent = `An urgent call pages ${ways.join(" and ")} the moment it comes in.`;
+  const people = (n, more) => `${n} ${more ? "more " : ""}${n === 1 ? "person" : "people"}`;
+  const ways = (counts, more = false) => {
+    const out = [];
+    if (counts.email) out.push(`${people(counts.email, more)} by email`);
+    if (counts.sms) out.push(`${people(counts.sms, more && !counts.email)} by text`);
+    return out.join(" and ");
+  };
+  const first = ways(paging);
+  const esc = paging.escalation;
+  const parts = [first ? `An urgent call pages ${first} the moment it comes in, and a page that fails is tried once more.` : "An urgent call pages nobody straight away."];
+  if (esc) {
+    const within = `${esc.afterMinutes} minute${esc.afterMinutes === 1 ? "" : "s"}`;
+    parts.push(
+      esc.samePeople
+        ? `If nobody marks it called back within ${within}, they're paged again.`
+        : `If nobody marks it called back within ${within}, or no page gets through, it ${first ? "also pages" : "pages"} ${ways(esc, Boolean(first))}.`,
+    );
+  } else {
+    parts.push("Nobody else is paged if it goes unanswered (URGENT_CALL_ESCALATE_AFTER_MINUTES turns that on).");
+  }
+  status.textContent = parts.join(" ");
   // Sending one messages colleagues' phones, so it's the attorney's call.
   test.hidden = currentRole !== "attorney";
 }
@@ -4612,21 +4629,30 @@ document.getElementById("testCallPage")?.addEventListener("click", async (e) => 
   }
 });
 
-/** What became of the pages about one call, in a line. */
+/** What became of the pages about one call, in a line: the first pages, any retry, any escalation. */
 function callAlertsLine(call) {
   if (!call.alerts || call.alerts.length === 0) return "";
-  const ok = call.alerts.filter((a) => a.ok);
-  const failed = call.alerts.filter((a) => !a.ok);
-  const at = new Date(call.alerts[0].at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const time = (iso) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const round = (r) => call.alerts.filter((a) => (a.round || "first") === r);
   const parts = [];
-  if (ok.length) parts.push(`<span class="badge approved">paged ${ok.length} at ${escapeHtml(at)}</span>`);
-  if (failed.length) {
-    parts.push(
-      `<span class="badge rejected">${failed.length} page${failed.length === 1 ? "" : "s"} failed</span>`,
-    );
+  const first = round("first");
+  const firstOk = first.filter((a) => a.ok).length;
+  if (firstOk) parts.push(`<span class="badge approved">paged ${firstOk} at ${escapeHtml(time(first[0].at))}</span>`);
+  const retry = round("retry");
+  if (retry.length) {
+    const retryOk = retry.filter((a) => a.ok).length;
+    parts.push(`<span class="badge ${retryOk ? "approved" : "rejected"}">retried ${retry.length}, ${retryOk} got through</span>`);
   }
+  const esc = round("escalation");
+  const escOk = esc.filter((a) => a.ok).length;
+  if (escOk) parts.push(`<span class="badge pending_review">escalated to ${escOk} at ${escapeHtml(time(esc[0].at))}</span>`);
+  // A failure counts until that person is reached some other way (a retry, an escalation).
+  const reachedKeys = new Set(call.alerts.filter((a) => a.ok).map((a) => `${a.channel}:${a.to}`));
+  const failed = call.alerts.filter((a) => !a.ok && !reachedKeys.has(`${a.channel}:${a.to}`)).length;
+  if (failed) parts.push(`<span class="badge rejected">${failed} page${failed === 1 ? "" : "s"} failed</span>`);
+  const reached = call.alerts.some((a) => a.ok);
   return `<div class="meta-tight">${parts.join(" ")}${
-    failed.length && !ok.length ? " — nobody was reached, so this call is waiting on whoever reads this" : ""
+    reached ? "" : " — nobody was reached, so this call is waiting on whoever reads this"
   }</div>`;
 }
 

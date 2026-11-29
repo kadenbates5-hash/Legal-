@@ -1553,7 +1553,41 @@ could believe someone would be paged when nobody could be.
   into the audit log (`call_follow_up_alerted`, with counts), and is
   saved. The Home card shows "paged 2 at 4:30 AM" or "1 page failed —
   nobody was reached", so whoever reads it knows whether anyone else
-  has. There is no retry. A failed page shows in red instead.
+  has.
+- *A failed page is tried again, and an unanswered call escalates.*
+  `UrgentCallAlerter.sweep()` runs once a minute in the server and
+  reads the calls from the store, not from timers, so a restart doesn't
+  lose an escalation that was due. For each urgent call still open:
+  - A page that failed is retried **once**, two minutes after the call,
+    to just the people it failed for (`round: "retry"`, audited as
+    `call_follow_up_alert_retried`).
+  - Nobody marked it called back within
+    `URGENT_CALL_ESCALATE_AFTER_MINUTES`, or the retry reached nobody
+    either: it escalates, **once**. It pages
+    `URGENT_CALL_ESCALATION_EMAILS`/`_SMS`, or the first list again when
+    those aren't set. The page is marked "STILL WAITING" and says why
+    ("Nobody has marked it called back in 15 minutes" / "None of the
+    pages about it reached anyone"). It carries no more than a first page
+    does. Audited as `call_follow_up_escalated`.
+  - An escalation list without a time escalates after 15 minutes. A
+    time with nobody listed to page, a time outside 1 to 240, or a list
+    without its transport stops the server at boot.
+  - Only calls from the last day count, so switching escalation on
+    doesn't page anyone about last week's calls. A call marked called
+    back is never escalated, and a sweep still sending skips the next
+    one, so a slow mail server can't page anyone twice.
+  - `retriedAt`/`escalatedAt` and each alert's `round` are saved on the
+    call. The Home card shows "retried 1, 1 got through" and "escalated
+    to 1 at 4:45 AM", and a failure only counts as failed until that
+    person is reached some other way. The paging line says when a call
+    escalates and to how many. "Send a test page" also tests the
+    escalation list when it's its own people ("TEST (escalation)").
+  - Verified live: a call seeded with a failed page three minutes old,
+    and another never paged, against a stand-in mail server with a
+    one-minute escalation. The first sweep retried the failed page and
+    escalated both, the state file kept when, and the Home card showed
+    both at desktop and phone width with no errors.
+- Along the way, a crisis page no longer reads "crisis (crisis)".
 - *A firm can check it before it matters.* The card says how many
   people each channel reaches, never who. An attorney can press "Send a
   test page": a page marked TEST, saying no call was received, audited
@@ -1569,9 +1603,9 @@ could believe someone would be paged when nobody could be.
   and failed badges on two urgent calls, at desktop and phone width,
   with no errors.
 
-What this doesn't do: retry a failed page, escalate to a second person
-when nobody answers, or know who is on call tonight. The lists are
-fixed in configuration, and everyone on them is paged every time.
+What this doesn't do: know who is on call tonight. The lists are fixed
+in configuration, and everyone on a list is paged every time. Nor does
+it escalate more than once, or page by voice call.
 
 `createReviewServer`'s signature changed as part of this: it now takes a
 single `ReviewServerOptions` object (`{ scheduling?, intake?, accounts?,
@@ -4713,6 +4747,7 @@ GOOGLE_SERVICE_ACCOUNT_EMAIL=... GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY=... GOOGLE_C
 # TWILIO_ACCOUNT_SID=... TWILIO_AUTH_TOKEN=... PUBLIC_BASE_URL=https://docket.example.com npm run start:review-ui  # enable the telephony integration; also point a Twilio number's voice webhook at $PUBLIC_BASE_URL/api/voice/twilio/incoming in the Twilio console
 # ... TWILIO_TRANSFER_NUMBER=+15551234567 npm run start:review-ui         # optional — put emergencies and other handoffs through to this number; without it callers are told someone will call back, and every such call goes on Home's "Calls to return" (see "Handoffs on a real call")
 # ... URGENT_CALL_ALERT_EMAILS=oncall@firm.example URGENT_CALL_ALERT_SMS=+15551230000 npm run start:review-ui  # optional — page these people the moment the phone line writes down an emergency or crisis call (emails need SMTP_HOST/SMTP_FROM; texts need TWILIO_SMS_FROM_NUMBER); see "Paging about an urgent call"
+# ... URGENT_CALL_ESCALATION_EMAILS=partner@firm.example URGENT_CALL_ESCALATION_SMS=+15551239999 URGENT_CALL_ESCALATE_AFTER_MINUTES=15 npm run start:review-ui  # optional — page these people too when an urgent call isn't marked called back in time (or no page got through); a time alone pages the first list again
 # SMTP_HOST=smtp.example.com SMTP_FROM=... PUBLIC_BASE_URL=https://docket.example.com npm run start:review-ui  # enable self-service "forgot password" email links (reuses PUBLIC_BASE_URL and whichever SMTP_* vars are already set for invoices — see "Self-service password reset")
 # (no config needed) "Download calendar (.ics)" on the Deadlines and Scheduling panels — the caller's own deadlines/appointments as a calendar file; see "Calendar file export (.ics)"
 # (no config needed) the Import panel is always on for attorneys — CSV exports from Clio/MyCase/PracticePanther or a spreadsheet; see "Importing from another system (CSV)"
@@ -4775,8 +4810,8 @@ above). Still open:
   "Telephony integration — Twilio" above for what's code vs. what's a
   one-time console step; the code side is done
 - An on-call rota for urgent-call paging. Pages go to fixed lists
-  (`URGENT_CALL_ALERT_EMAILS`/`_SMS`), every time, with no retry or
-  escalation when nobody answers (see "Paging about an urgent call")
+  (`URGENT_CALL_ALERT_EMAILS`/`_SMS`, and `URGENT_CALL_ESCALATION_*` for
+  an unanswered call), every time (see "Paging about an urgent call")
 - Voicebox's specific caveats remain (see "Voicebox voice integration"
   above): best-effort `/transcribe` contract, no concurrency/uptime
   guarantees, must run co-located with whatever answers the call

@@ -37,6 +37,12 @@ export interface CallFollowUpAlert {
   readonly ok: boolean;
   /** Why it failed, for a failed page. */
   readonly detail?: string;
+  /**
+   * Which page this was: the first, a retry of one that failed, or an
+   * escalation because nobody marked the call done in time. Absent on
+   * pages sent before retries existed, which were all first pages.
+   */
+  readonly round?: "first" | "retry" | "escalation";
 }
 
 export interface CallFollowUp {
@@ -58,6 +64,10 @@ export interface CallFollowUp {
   readonly transfer: "not_configured" | "not_answered" | "not_attempted";
   /** Pages sent about this call, if urgent-call alerts are set up. */
   readonly alerts: CallFollowUpAlert[];
+  /** When failed pages were sent again, once (`integrations/urgent-call-alerts.ts`). */
+  retriedAt?: string;
+  /** When the call was escalated because nobody had marked it done, once. */
+  escalatedAt?: string;
   status: "open" | "done";
   resolvedAt: string | undefined;
   resolvedBy: string | undefined;
@@ -140,6 +150,22 @@ export class CallFollowUpStore {
     const item = this.#items.get(id);
     if (!item) throw new CallFollowUpError(`no call follow-up '${id}'`, "not_found");
     item.alerts.push({ ...alert, at: this.#now().toISOString() });
+    return item;
+  }
+
+  /** Records that a call's failed pages were retried. Once only, so a sweep can't page the same people twice over. */
+  markRetried(id: string): CallFollowUp {
+    const item = this.#items.get(id);
+    if (!item) throw new CallFollowUpError(`no call follow-up '${id}'`, "not_found");
+    item.retriedAt ??= this.#now().toISOString();
+    return item;
+  }
+
+  /** Records that a call was escalated. Once only. */
+  markEscalated(id: string): CallFollowUp {
+    const item = this.#items.get(id);
+    if (!item) throw new CallFollowUpError(`no call follow-up '${id}'`, "not_found");
+    item.escalatedAt ??= this.#now().toISOString();
     return item;
   }
 
