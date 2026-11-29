@@ -48,6 +48,32 @@ export interface ConflictHit {
   severity: ConflictSeverity;
   /** Plain-language reason, written to be read by an attorney triaging a list. */
   explanation: string;
+  /**
+   * The matched party is in the high-sensitivity tier. It is screened like
+   * any other, since a conflict doesn't stop at the tier, but someone
+   * outside it gets the hit through `redactRestrictedHit()`.
+   */
+  restricted?: true;
+}
+
+/** What the name of a high-sensitivity party reads as, to someone outside the tier. */
+export const RESTRICTED_PARTY_NAME = "(a restricted party)";
+
+/**
+ * A hit on a high-sensitivity party, for someone outside the tier: which
+ * matter, how serious and why, but not who. The searcher typed the name
+ * they were checking, so the hit confirms it matches *a* party on that
+ * matter; nothing can avoid that and still screen. What it doesn't give
+ * them is the recorded name, the note on it, or how to reach the person.
+ */
+export function redactRestrictedHit(hit: ConflictHit): ConflictHit {
+  if (!hit.restricted) return hit;
+  return {
+    ...hit,
+    matchedName: RESTRICTED_PARTY_NAME,
+    matchedParty: { name: RESTRICTED_PARTY_NAME, role: hit.matchedParty.role, note: undefined, email: undefined, phone: undefined, highSensitivity: true },
+    explanation: `${hit.explanation} This party is in the high-sensitivity tier, so who it is stays with the attorneys — ask one to review this hit.`,
+  };
 }
 
 export interface ConflictCheckRequest {
@@ -412,6 +438,7 @@ export class ConflictChecker {
             matchStrength,
             severity,
             explanation,
+            ...(party.highSensitivity ? { restricted: true as const } : {}),
           });
         }
       }

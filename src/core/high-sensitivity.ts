@@ -16,6 +16,11 @@
  * - a draft (`WorkProduct.highSensitivity`) — marked when drafted, and
  *   automatically when it is a report drafted from a marked document,
  *   since it repeats what the document says.
+ * - a party on the matter record (`MatterParty.highSensitivity`) — the
+ *   witness's name. Left off the record for anyone outside the tier, and
+ *   still screened in every conflicts check, where the hit says "a
+ *   restricted party" instead of who (`redactRestrictedHit()` in
+ *   `conflicts.ts`).
  *
  * Someone without the tier doesn't see a marked item at all: listings,
  * counts, search, the matter timeline and the Assistant leave it out, the

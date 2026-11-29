@@ -1,7 +1,7 @@
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AccessControl } from "../core/access-control.js";
 import type { AuditLog } from "../core/audit.js";
-import type { MatterStore, Matter } from "../core/matters.js";
+import { withoutRestrictedParties, type MatterStore, type Matter } from "../core/matters.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
 import type { DocumentStore, CaseDocument } from "../core/document-store.js";
 import type { ResearchLibrary, SavedReference } from "../core/research-library.js";
@@ -73,7 +73,7 @@ const EXPORT_NOTICE =
   "lien applies — varies by jurisdiction. Review and withhold before producing this to anyone. The contents of any " +
   "document marked as protective-order material, and of any draft still carrying the protective-order flag, are " +
   "left out: producing them, even to the client, may break the order. So are the contents of anything in the " +
-  "high-sensitivity tier (cooperating witness or informant material).";
+  "high-sensitivity tier (cooperating witness or informant material), and the names of any party in that tier.";
 
 export class ClientFileService {
   #accessControl: AccessControl;
@@ -134,6 +134,12 @@ export class ClientFileService {
       const withheld = doc.highSensitivity ? WITHHELD_HIGH_SENSITIVITY : doc.protectiveOrder ? WITHHELD_PROTECTIVE_ORDER : undefined;
       return withheld ? { ...doc, content: null, withheld } : { ...doc };
     });
+    // A cooperating witness's name on the party list is the tier's most
+    // dangerous line, and this file goes to the client. Left off the
+    // exported record, and counted so the attorney knows.
+    const record = this.#matters.get(matterId);
+    const withheldParties = record?.parties.filter((p) => p.highSensitivity).length ?? 0;
+    const matter = record ? withoutRestrictedParties(record) : undefined;
     const researchReferences = this.#research.listByMatter(matterId);
     const billingHours = this.#billing.listByMatter(matterId);
     const trustEntries = this.#trust.listForMatter(matterId);
@@ -151,6 +157,7 @@ export class ClientFileService {
     const highSensitivity = withheldFor(WITHHELD_HIGH_SENSITIVITY);
     if (protectiveOrder > 0) counts.withheldForProtectiveOrder = protectiveOrder;
     if (highSensitivity > 0) counts.withheldForHighSensitivity = highSensitivity;
+    if (withheldParties > 0) counts.partiesWithheldForHighSensitivity = withheldParties;
 
     this.#auditLog.append({
       actor,
@@ -166,7 +173,7 @@ export class ClientFileService {
       exportedAt: new Date().toISOString(),
       exportedBy: actor.id,
       notice: EXPORT_NOTICE,
-      matter: this.#matters.get(matterId),
+      matter,
       workProducts,
       documents,
       researchReferences,

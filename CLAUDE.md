@@ -471,9 +471,40 @@ design.
   `test/high-sensitivity-tier.test.ts` pins each read path, over HTTP
   too.
 
-Still not covered: matter records, client messages, logged time and
-signature requests sent before a file was marked. A party list naming
-the informant is still read by everyone assigned to the matter.
+- *Parties.* The party list was the gap CLAUDE.md named: "a party
+  list naming the informant is still read by everyone assigned to the
+  matter", and by anyone who ran a conflicts check on the name, by the
+  receptionist reading the online booking queue, and by Search.
+  `MatterParty.highSensitivity` puts one party in the tier. Someone
+  outside it gets the matter record without that party
+  (`withoutRestrictedParties()`, from `MattersService.get`/`list`), Search
+  neither matches nor shows the name, and the client-file export leaves
+  it off (`partiesWithheldForHighSensitivity`). A conflicts check still
+  screens the party, since Rule 1.10 doesn't stop at the tier. The hit
+  keeps its matter, severity and reason but reads "(a restricted party)"
+  with no note or contact details (`redactRestrictedHit()`, marked
+  `restricted`). The same goes for a booking request's stored hits, which
+  are redacted when read, so a hit stored before the party was marked is
+  covered too. The searcher typed the name, so the hit confirms *a* match
+  on that matter; nothing can avoid that and still screen. A client can't
+  be marked, since the client's name is on every bill. The mark is
+  sticky. An edit that leaves `highSensitivity` out keeps it on a party
+  of that name, and only `false` takes it off. That's because the PUT
+  route used to rebuild every party from named fields, so a save from
+  any client that didn't know the field would have unmarked every
+  witness. Marking and unmarking show in the edit's diff as
+  `highSensitivityParties`. In the Conflicts panel's matter form, a
+  fourth box holds restricted parties, one per line, `adverse:` for the
+  other side and related otherwise. The ordinary boxes send `false`, so
+  moving a name out of that box is how an attorney unmarks it. A
+  restricted name stays off the matter list's one-line summary, and
+  hits show a "high sensitivity" badge. `test/high-sensitivity-parties.test.ts`
+  pins each path, over HTTP too. Party input is now cut to the fields a
+  party has; anything else a request carried used to be stored with it.
+
+Still not covered: client messages, logged time, the rest of a matter
+record (its description and notes), and signature requests sent before
+a file was marked.
 
 `src/core/document-store.ts` — `DocumentStore`, a registry of uploaded
 case documents (a contract, exhibit, or scanned form a paralegal names and
@@ -4761,9 +4792,9 @@ above). Still open:
   two-factor authentication, and adding/disabling users after the
   one-time boot-time seed are all built (see "Real authentication"
   above)
-- The high-sensitivity tier covers documents and drafts only (see "The
-  high-sensitivity tier" above). Matter records, client messages and
-  logged time can't be placed in it yet
+- The high-sensitivity tier covers documents, drafts and matter parties
+  (see "The high-sensitivity tier" above). A matter's description,
+  client messages and logged time can't be placed in it yet
 - A normalized relational schema for the Postgres adapter, if this ever
   needs to scale past what one JSON blob per deployment comfortably
   handles (see "Persistence" above) — a bigger redesign, deliberately not

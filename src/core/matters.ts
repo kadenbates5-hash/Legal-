@@ -48,6 +48,32 @@ export interface MatterParty {
    * where that's actually enforced, at send time.
    */
   phone: string | undefined;
+  /**
+   * In the high-sensitivity tier (`core/high-sensitivity.ts`): a
+   * cooperating witness or informant, whose name on the party list is
+   * often the most dangerous line in the file. Only an attorney, or a
+   * paralegal granted the tier on this matter, sees the party at all;
+   * everyone else gets the record without it. It is still screened in
+   * every conflicts check (Rule 1.10 doesn't stop at the tier), with the
+   * name kept out of the result for anyone outside it. Never on a client,
+   * whose name is on every bill and letter the matter produces.
+   */
+  highSensitivity?: true;
+}
+
+/**
+ * A party as an edit sends it. `highSensitivity` is sticky: `true` marks
+ * the party, `false` takes the mark off, and leaving it out keeps whatever
+ * the record already says about a party of that name. A save from a
+ * client that predates the mark, or a script, would otherwise take every
+ * cooperating witness out of the tier without anyone deciding to.
+ */
+export type MatterPartyInput = Omit<MatterParty, "highSensitivity"> & { highSensitivity?: boolean };
+
+/** A matter's parties as someone outside the high-sensitivity tier sees them: without the restricted ones. */
+export function withoutRestrictedParties(matter: Matter): Matter {
+  if (!matter.parties.some((p) => p.highSensitivity)) return matter;
+  return { ...matter, parties: matter.parties.filter((p) => !p.highSensitivity) };
 }
 
 /**
@@ -169,7 +195,7 @@ export interface MatterInput {
   caseNumber?: string;
   opposingCounsel?: string;
   keyDates?: MatterKeyDate[];
-  parties?: MatterParty[];
+  parties?: MatterPartyInput[];
   retentionUntil?: string;
   closingNote?: string;
   clientCitizenship?: ClientCitizenship;
@@ -227,14 +253,36 @@ export class MatterStore {
       inputStatus = matterStatusFrom(input.status);
       if (!inputStatus) throw new Error(`status must be prospective, open or closed (got '${String(input.status)}')`);
     }
-    const parties = input.parties?.map((p) => {
+    const markedBefore = new Set((existing?.parties ?? []).filter((p) => p.highSensitivity).map((p) => p.name.toLowerCase()));
+    const parties = input.parties?.map((p): MatterParty => {
       const name = typeof p.name === "string" ? p.name.trim() : "";
       if (!name) throw new Error("every party needs a name");
       const role = partyRoleFrom(p.role);
       if (!role) {
         throw new Error(`party '${name}' has role '${String(p.role)}' — it must be client, adverse or related`);
       }
-      return { ...p, name, role };
+      const asked = (p as { highSensitivity?: unknown }).highSensitivity;
+      // Kept from the record when the edit doesn't say, except on a client,
+      // who can't be in the tier (a party re-entered as the client is an
+      // attorney's deliberate change, and it's in the edit's diff).
+      const restricted = asked === true || (asked === undefined && role !== "client" && markedBefore.has(name.toLowerCase()));
+      if (restricted && role === "client") {
+        throw new Error(
+          `'${name}' is a client, and a client can't be in the high-sensitivity tier: the client's name is on every bill and letter the matter produces. Mark the cooperation material itself — the documents and drafts — instead.`,
+        );
+      }
+      // Only the fields a party has. Whatever else a request body carried
+      // used to be stored with it, in the one state document every save
+      // rewrites.
+      const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+      return {
+        name,
+        role,
+        note: text(p.note),
+        email: text(p.email),
+        phone: text(p.phone),
+        ...(restricted ? { highSensitivity: true as const } : {}),
+      };
     });
     for (const d of input.keyDates ?? []) {
       if (typeof d.label !== "string" || !d.label.trim()) throw new Error("every key date needs a label");

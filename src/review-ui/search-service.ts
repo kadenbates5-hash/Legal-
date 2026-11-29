@@ -169,10 +169,29 @@ export class SearchService {
       return allowed;
     };
 
+    // The high-sensitivity tier (core/high-sensitivity.ts): asked without
+    // auditing, once per matter, so a search can't log a denial per row.
+    // A restricted hit is simply absent, never counted.
+    const tierCache = new Map<string, boolean>();
+    const seesTier = (matterId: string): boolean => {
+      let ok = tierCache.get(matterId);
+      if (ok === undefined) {
+        ok = this.#accessControl.permits(actor, matterId, "high_sensitivity");
+        tierCache.set(matterId, ok);
+      }
+      return ok;
+    };
+
     /* --- matters: the caption and the parties --- */
     for (const matter of this.#matters.listAll()) {
       if (!canSee(matter.matterId, "case_file")) continue;
-      const parties = matter.parties.map((p) => p.name).join(", ");
+      // A high-sensitivity party isn't searched, or shown, for someone
+      // outside the tier: finding the matter by the informant's name would
+      // say who the informant is as plainly as listing them.
+      const parties = matter.parties
+        .filter((p) => !p.highSensitivity || seesTier(matter.matterId))
+        .map((p) => p.name)
+        .join(", ");
       const body = [matter.description ?? "", parties].join(" ");
       const score =
         scoreText(matter.title, phrase, words, 4) +
@@ -189,19 +208,6 @@ export class SearchService {
         score,
       });
     }
-
-    // The high-sensitivity tier (core/high-sensitivity.ts): asked without
-    // auditing, once per matter, so a search can't log a denial per row.
-    // A restricted hit is simply absent, never counted.
-    const tierCache = new Map<string, boolean>();
-    const seesTier = (matterId: string): boolean => {
-      let ok = tierCache.get(matterId);
-      if (ok === undefined) {
-        ok = this.#accessControl.permits(actor, matterId, "high_sensitivity");
-        tierCache.set(matterId, ok);
-      }
-      return ok;
-    };
 
     /* --- work product: the drafted text itself --- */
     for (const wp of this.#workProducts.listAll()) {

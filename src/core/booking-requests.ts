@@ -38,7 +38,8 @@ export type BookingRequestStatus = "pending" | "accepted" | "declined";
 export interface BookingConflictSummary {
   /** True when any hit needs an attorney before the firm proceeds — only an attorney can accept such a request. */
   requiresAttorneyReview: boolean;
-  hits: Array<{ matterId: string; matterTitle: string; matchedName: string; severity: string; explanation: string }>;
+  /** `restricted`: the matched party is in the high-sensitivity tier, so staff outside it see the hit without the name. */
+  hits: Array<{ matterId: string; matterTitle: string; matchedName: string; severity: string; explanation: string; restricted?: true }>;
 }
 
 export interface BookingRequest {
@@ -186,6 +187,7 @@ export class BookingRequestStore {
           matchedName: h.matchedName,
           severity: h.severity,
           explanation: h.explanation,
+          ...(h.restricted ? { restricted: true as const } : {}),
         })),
       },
       decidedBy: undefined,

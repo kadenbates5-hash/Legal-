@@ -1,6 +1,8 @@
 import type { AuditLog } from "../core/audit.js";
 import { todayIn } from "../core/calendar-date.js";
-import type { ConflictChecker } from "../core/conflicts.js";
+import { RESTRICTED_PARTY_NAME, type ConflictChecker } from "../core/conflicts.js";
+import type { AccessControl } from "../core/access-control.js";
+import type { MatterStore } from "../core/matters.js";
 import type { SchedulingService } from "../core/scheduling.js";
 import type { FirmConfig } from "../config/firm-config.js";
 import { AccessDeniedError, type Actor } from "../core/types.js";
@@ -43,6 +45,8 @@ export class BookingService {
   #firmConfig: FirmConfig | undefined;
   #now: () => Date;
   #timeZone: string | undefined;
+  #accessControl: AccessControl | undefined;
+  #matters: MatterStore | undefined;
 
   constructor(params: {
     store: BookingRequestStore;
@@ -54,7 +58,16 @@ export class BookingService {
     now?: () => Date;
     /** The firm's zone — which day "today" is for the form's window. Defaults to the firm config's business-hours zone. */
     timeZone?: string;
+    /**
+     * Who may see a hit on a high-sensitivity party by name. Without it,
+     * only an attorney does. `matters` catches hits stored before the mark
+     * existed, or before the party was marked.
+     */
+    accessControl?: AccessControl;
+    matters?: MatterStore;
   }) {
+    this.#accessControl = params.accessControl;
+    this.#matters = params.matters;
     this.#store = params.store;
     this.#scheduling = params.scheduling;
     this.#auditLog = params.auditLog;
@@ -107,7 +120,38 @@ export class BookingService {
 
   list(actor: Actor): BookingRequest[] {
     this.#requireStaff(actor);
-    return this.#store.list();
+    return this.#store.list().map((r) => this.#asSeenBy(actor, r));
+  }
+
+  /**
+   * A request's conflict hits as this person may see them. A hit on a
+   * high-sensitivity party (a cooperating witness, an informant) keeps its
+   * matter and severity, since staff need to know a request needs an
+   * attorney, but not the name: a receptionist working the queue would
+   * otherwise learn who is cooperating on a matter they can't open.
+   */
+  #asSeenBy(actor: Actor, request: BookingRequest): BookingRequest {
+    const sees = (matterId: string) =>
+      this.#accessControl ? this.#accessControl.permits(actor, matterId, "high_sensitivity") : actor.role === "attorney";
+    const restricted = (h: BookingRequest["conflict"]["hits"][number]) =>
+      h.restricted === true || (this.#matters?.get(h.matterId)?.parties.some((p) => p.highSensitivity && p.name === h.matchedName) ?? false);
+    if (!request.conflict.hits.some((h) => restricted(h) && !sees(h.matterId))) return request;
+    return {
+      ...request,
+      conflict: {
+        ...request.conflict,
+        hits: request.conflict.hits.map((h) =>
+          restricted(h) && !sees(h.matterId)
+            ? {
+                ...h,
+                matchedName: RESTRICTED_PARTY_NAME,
+                explanation: `${h.explanation} The party is in the high-sensitivity tier, so who it is stays with the attorneys.`,
+                restricted: true as const,
+              }
+            : h,
+        ),
+      },
+    };
   }
 
   accept(actor: Actor, id: string, params: { startTime: Date; durationMinutes?: number; attorneyId?: string }): BookingRequest {
@@ -128,7 +172,7 @@ export class BookingService {
       ...(params.durationMinutes ? { durationMinutes: params.durationMinutes } : {}),
       ...(params.attorneyId ? { attorneyId: params.attorneyId } : {}),
     });
-    const accepted = this.#store.markAccepted(id, actor.id, appointment.id, this.#now());
+    const accepted = this.#asSeenBy(actor, this.#store.markAccepted(id, actor.id, appointment.id, this.#now()));
     this.#auditLog.append({
       actor,
       matterId: appointment.matterId,
@@ -140,7 +184,7 @@ export class BookingService {
 
   decline(actor: Actor, id: string, reason?: string): BookingRequest {
     this.#requireStaff(actor);
-    const declined = this.#store.markDeclined(id, actor.id, reason, this.#now());
+    const declined = this.#asSeenBy(actor, this.#store.markDeclined(id, actor.id, reason, this.#now()));
     this.#auditLog.append({
       actor,
       matterId: undefined,

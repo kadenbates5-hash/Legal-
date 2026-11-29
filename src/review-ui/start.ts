@@ -1057,6 +1057,8 @@ const bookingOptions: Pick<ReviewServerOptions, "booking"> =
           conflictChecker,
           ...(firmConfig ? { firmConfig } : {}),
           timeZone: FIRM_TIME_ZONE,
+          accessControl: state.accessControl,
+          matters: state.matters,
         }),
       }
     : {};

@@ -3057,6 +3057,8 @@ async function handleMattersRequest(
             note: typeof party["note"] === "string" && party["note"] ? party["note"] : undefined,
             email: typeof party["email"] === "string" && party["email"] ? party["email"] : undefined,
             phone: typeof party["phone"] === "string" && party["phone"] ? party["phone"] : undefined,
+            // true marks, false unmarks, absent keeps what the record says (core/matters.ts).
+            ...(typeof party["highSensitivity"] === "boolean" ? { highSensitivity: party["highSensitivity"] } : {}),
           };
         })
       : undefined;

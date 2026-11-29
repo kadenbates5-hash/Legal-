@@ -2,11 +2,20 @@ import { AccessDeniedError, type Actor } from "../core/types.js";
 import { todayIn } from "../core/calendar-date.js";
 import type { AccessControl } from "../core/access-control.js";
 import { diffFields, type AuditLog } from "../core/audit.js";
-import { addYears, checkedRetentionYears, billingEmailFor, clientPhoneFor as clientPhoneForMatter, type Matter, type MatterInput, type MatterStore } from "../core/matters.js";
+import {
+  addYears,
+  checkedRetentionYears,
+  billingEmailFor,
+  clientPhoneFor as clientPhoneForMatter,
+  withoutRestrictedParties,
+  type Matter,
+  type MatterInput,
+  type MatterStore,
+} from "../core/matters.js";
 import type { TrustLedger } from "../core/trust-ledger.js";
 import type { InvoiceStore } from "../core/invoicing.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
-import type { ConflictAuditReport, ConflictCheckResult, ConflictChecker } from "../core/conflicts.js";
+import { redactRestrictedHit, type ConflictAuditReport, type ConflictCheckResult, type ConflictChecker } from "../core/conflicts.js";
 import type { PartyRole } from "../core/matters.js";
 
 /**
@@ -76,6 +85,12 @@ function flattenMatter(matter: Matter): Record<string, unknown> {
       .filter((p) => p.role === role)
       .map((p) => (p.email ? `${p.name} <${p.email}>` : p.name))
       .join(", ") || undefined;
+  // Who is in the high-sensitivity tier is its own field, so marking a
+  // party, or taking the mark off, is in the diff even when no name changed.
+  const restricted = matter.parties
+    .filter((p) => p.highSensitivity)
+    .map((p) => p.name)
+    .join(", ") || undefined;
   return {
     title: matter.title,
     status: matter.status,
@@ -90,6 +105,7 @@ function flattenMatter(matter: Matter): Record<string, unknown> {
     clients: named("client"),
     adverseParties: named("adverse"),
     relatedParties: named("related"),
+    highSensitivityParties: restricted,
   };
 }
 
@@ -138,7 +154,10 @@ export class MattersService {
   /** Matter records the caller can actually open, so a paralegal sees only their own. */
   list(actor: Actor): Matter[] {
     requireLegalStaff(actor);
-    return this.#store.listAll().filter((m) => this.#canSee(actor, m.matterId));
+    return this.#store
+      .listAll()
+      .filter((m) => this.#canSee(actor, m.matterId))
+      .map((m) => this.#asSeenBy(actor, m));
   }
 
   get(actor: Actor, matterId: string): Matter {
@@ -146,7 +165,16 @@ export class MattersService {
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
     const matter = this.#store.get(matterId);
     if (!matter) throw new Error(`no matter '${matterId}'`);
-    return matter;
+    return this.#asSeenBy(actor, matter);
+  }
+
+  /**
+   * The record without its high-sensitivity parties, for someone outside
+   * that tier on this matter. Left out, not marked as withheld: "one party
+   * hidden" is itself the disclosure the tier exists to prevent.
+   */
+  #asSeenBy(actor: Actor, matter: Matter): Matter {
+    return this.#accessControl.permits(actor, matter.matterId, "high_sensitivity") ? matter : withoutRestrictedParties(matter);
   }
 
   /**
@@ -231,6 +259,7 @@ export class MattersService {
         "clients",
         "adverseParties",
         "relatedParties",
+        "highSensitivityParties",
       ],
     );
     this.#auditLog.append({
@@ -365,15 +394,23 @@ export class MattersService {
       ...(input.roleByName ? { roleByName: input.roleByName } : {}),
       ...(input.excludeMatterId ? { excludeMatterId: input.excludeMatterId } : {}),
     });
+    const restricted = result.hits.filter((h) => h.restricted).length;
     this.#auditLog.append({
       actor,
       matterId: input.excludeMatterId,
       action: "conflict_check_run",
       detail:
         `names=${input.names.join("; ")} hits=${result.hits.length} ` +
-        `requiresAttorneyReview=${result.requiresAttorneyReview}`,
+        `requiresAttorneyReview=${result.requiresAttorneyReview}` +
+        (restricted ? ` restricted=${restricted}` : ""),
     });
-    return result;
+    // Every hit stays in the result, since a conflict doesn't stop at the
+    // tier; a hit on a restricted party just doesn't say who, to anyone
+    // outside the tier on that matter.
+    return {
+      ...result,
+      hits: result.hits.map((h) => (h.restricted && !this.#accessControl.permits(actor, h.matterId, "high_sensitivity") ? redactRestrictedHit(h) : h)),
+    };
   }
 
   /**

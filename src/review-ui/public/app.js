@@ -5131,7 +5131,7 @@ async function runConflictCheck() {
           const li = document.createElement("li");
           li.classList.add("static");
           li.innerHTML = `<span class="badge ${SEVERITY_BADGE[h.severity] || ""}">${escapeHtml(SEVERITY_LABEL[h.severity] || h.severity)}</span>
-            <span class="badge">${escapeHtml(h.matchStrength)} match</span>
+            <span class="badge">${escapeHtml(h.matchStrength)} match</span>${h.restricted ? ` <span class="badge rejected">high sensitivity — restricted</span>` : ""}
             <strong>${escapeHtml(h.searchedName)}</strong> ↔ <strong>${escapeHtml(h.matchedName)}</strong>
             <div class="mt-xs">${escapeHtml(h.matterTitle)} <span class="badge">${escapeHtml(h.matterId)}</span> <span class="badge">${escapeHtml(h.matterStatus)}</span></div>
             <div class="meta-tight">${escapeHtml(h.explanation)}</div>`;
@@ -5323,15 +5323,38 @@ function lineToParty(line, role) {
   return party;
 }
 
+// A high-sensitivity party (a cooperating witness, an informant) has its
+// own box, so saving the form keeps the mark — a save rebuilds the whole
+// list, and one written into the ordinary boxes would lose it. Its role is
+// a prefix, "adverse:" or "related:" (the default). "client:" is read too,
+// so the server's refusal — a client can't be restricted — is what shows.
+const RESTRICTED_ROLE_RE = /^(client|adverse|related)\s*:\s*/i;
+
+function partyToRestrictedLine(party) {
+  return `${party.role === "related" ? "" : `${party.role}: `}${partyToLine(party)}`;
+}
+
+function restrictedLineToParty(line) {
+  const match = RESTRICTED_ROLE_RE.exec(line.trim());
+  const role = match ? match[1].toLowerCase() : "related";
+  const party = lineToParty(match ? line.trim().slice(match[0].length) : line, role);
+  party.highSensitivity = true;
+  return party;
+}
+
 function partiesToTextareas(matter) {
   const pick = (role) =>
     (matter.parties || [])
-      .filter((p) => p.role === role)
+      .filter((p) => p.role === role && !p.highSensitivity)
       .map(partyToLine)
       .join("\n");
   document.getElementById("matterClients").value = pick("client");
   document.getElementById("matterAdverse").value = pick("adverse");
   document.getElementById("matterRelated").value = pick("related");
+  document.getElementById("matterRestricted").value = (matter.parties || [])
+    .filter((p) => p.highSensitivity)
+    .map(partyToRestrictedLine)
+    .join("\n");
 }
 
 // The key-dates list being edited for whatever matter is currently
@@ -5486,6 +5509,7 @@ async function loadMatterRecord() {
       document.getElementById("matterClients").value = "";
       document.getElementById("matterAdverse").value = "";
       document.getElementById("matterRelated").value = "";
+      document.getElementById("matterRestricted").value = "";
       currentKeyDates = [];
       renderKeyDatesList();
       renderMatterLifecycle(null);
@@ -5501,11 +5525,15 @@ async function saveMatterRecord() {
   try {
     const id = document.getElementById("matterRecordId").value.trim();
     if (!id) return;
+    // The server keeps a party's high-sensitivity mark unless told
+    // otherwise, so a name in an ordinary box says so: moving someone out of
+    // the restricted box is how an attorney takes the mark off.
     const parties = [
       ...linesOf("matterClients").map((line) => lineToParty(line, "client")),
       ...linesOf("matterAdverse").map((line) => lineToParty(line, "adverse")),
       ...linesOf("matterRelated").map((line) => lineToParty(line, "related")),
-    ];
+    ].map((party) => ({ ...party, highSensitivity: false }));
+    parties.push(...linesOf("matterRestricted").map(restrictedLineToParty));
     await api(`/api/matters/${encodeURIComponent(id)}`, {
       method: "PUT",
       body: JSON.stringify({
@@ -5539,8 +5567,10 @@ async function loadMatterList() {
     for (const m of all) {
       const li = document.createElement("li");
       li.classList.add("static");
-      const clients = (m.parties || []).filter((p) => p.role === "client").map((p) => p.name);
-      const adverse = (m.parties || []).filter((p) => p.role === "adverse").map((p) => p.name);
+      // A restricted party's name stays off this at-a-glance line, even for
+      // someone in the tier; it's in the record's own box.
+      const clients = (m.parties || []).filter((p) => p.role === "client" && !p.highSensitivity).map((p) => p.name);
+      const adverse = (m.parties || []).filter((p) => p.role === "adverse" && !p.highSensitivity).map((p) => p.name);
       li.innerHTML = `<strong>${escapeHtml(m.title)}</strong>
         <span class="badge">${escapeHtml(m.matterId)}</span>
         <span class="badge ${m.status === "closed" ? "rejected" : "approved"}">${escapeHtml(m.status)}</span>
