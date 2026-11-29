@@ -1,3 +1,4 @@
+import { OnCallService } from "./on-call-service.js";
 import { randomBytes } from "node:crypto";
 import { createReviewServer, maxRequestBodyBytesFor } from "./server.js";
 import { ReviewGateService } from "./review-service.js";
@@ -943,21 +944,52 @@ if (anyPagingSms && !(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM
     "URGENT_CALL_ALERT_SMS / URGENT_CALL_ESCALATION_SMS need Twilio to text through: set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_SMS_FROM_NUMBER too",
   );
 }
-if (URGENT_CALL_ESCALATE_AFTER_MINUTES !== undefined && !anyPagingEmail && !anyPagingSms) {
-  throw new Error("URGENT_CALL_ESCALATE_AFTER_MINUTES is set, but nobody is listed to page: set URGENT_CALL_ALERT_EMAILS/_SMS or URGENT_CALL_ESCALATION_EMAILS/_SMS");
+/** Texts a page, when Twilio texting is set up: to the fixed lists, and to whoever is on call. */
+const pagingSms =
+  TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER
+    ? new TwilioSmsSender({ accountSid: TWILIO_ACCOUNT_SID, authToken: TWILIO_AUTH_TOKEN, fromNumber: assertSafePhoneNumber(TWILIO_SMS_FROM_NUMBER) })
+    : undefined;
+/**
+ * Who is on call for urgent calls (core/on-call.ts), set on the Schedule
+ * panel. Whoever's shift covers an urgent call is paged at the email and
+ * phone on their account, besides the fixed lists above. It only does
+ * anything with a phone line and a way to send, but the rota itself is
+ * always there to fill in.
+ */
+const onCall = new OnCallService({
+  rota: state.onCall,
+  auditLog: state.auditLog,
+  person: (actorId) => {
+    const user = state.auth.listUsers().find((u) => u.actorId === actorId);
+    return user
+      ? {
+          actorId: user.actorId,
+          displayName: user.displayName,
+          role: user.role,
+          disabled: user.disabled,
+          ...(user.email ? { email: user.email } : {}),
+          ...(user.phone ? { phone: user.phone } : {}),
+        }
+      : undefined;
+  },
+  channels: { email: emailSender.canSend, sms: pagingSms !== undefined },
+});
+const phoneLine = Boolean(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && PUBLIC_BASE_URL);
+/** A rota can page someone: there's a phone line taking calls and a way to send. */
+const rotaPages = phoneLine && (emailSender.canSend || pagingSms !== undefined);
+if (URGENT_CALL_ESCALATE_AFTER_MINUTES !== undefined && !anyPagingEmail && !anyPagingSms && !rotaPages) {
+  throw new Error(
+    "URGENT_CALL_ESCALATE_AFTER_MINUTES is set, but nobody can be paged: set URGENT_CALL_ALERT_EMAILS/_SMS or URGENT_CALL_ESCALATION_EMAILS/_SMS, or set up mail or Twilio texting so the on-call rota can be paged",
+  );
 }
 const urgentCallAlerter =
-  anyPagingEmail || anyPagingSms
+  anyPagingEmail || anyPagingSms || rotaPages
     ? new UrgentCallAlerter({
         store: state.callFollowUps,
         auditLog: state.auditLog,
-        ...(anyPagingEmail ? { email: emailSender, emailTo: URGENT_CALL_ALERT_EMAILS } : {}),
-        ...(anyPagingSms && TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER
-          ? {
-              sms: new TwilioSmsSender({ accountSid: TWILIO_ACCOUNT_SID, authToken: TWILIO_AUTH_TOKEN, fromNumber: assertSafePhoneNumber(TWILIO_SMS_FROM_NUMBER) }),
-              smsTo: URGENT_CALL_ALERT_SMS,
-            }
-          : {}),
+        ...(emailSender.canSend ? { email: emailSender, emailTo: URGENT_CALL_ALERT_EMAILS } : {}),
+        ...(pagingSms ? { sms: pagingSms, smsTo: URGENT_CALL_ALERT_SMS } : {}),
+        onCall: (at) => onCall.recipientsAt(at),
         ...(URGENT_CALL_ESCALATE_AFTER_MINUTES !== undefined
           ? {
               escalation: {
@@ -1170,6 +1202,7 @@ const server = createReviewServer(service, state.auth, {
   staff,
   messaging,
   staffSchedule,
+  onCall,
   billingHours,
   pdfReports,
   matters,
@@ -1228,7 +1261,8 @@ server.listen(port, () => {
     );
     if (urgentCallAlerter) {
       const { email, sms, escalation } = urgentCallAlerter.summary;
-      console.log(`Urgent calls page ${email} by email and ${sms} by text (URGENT_CALL_ALERT_EMAILS / URGENT_CALL_ALERT_SMS); a failed page is retried once.`);
+      const fixedLists = email + sms > 0 ? `${email} by email and ${sms} by text (URGENT_CALL_ALERT_EMAILS / URGENT_CALL_ALERT_SMS), plus ` : "";
+      console.log(`Urgent calls page ${fixedLists}whoever is on call on the Schedule panel's rota; a failed page is retried once.`);
       console.log(
         escalation
           ? escalation.samePeople

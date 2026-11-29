@@ -175,6 +175,7 @@ for (const btn of document.querySelectorAll("nav.nav button")) {
       refreshPickers();
     }
     if (panel === "home") loadHome();
+    if (panel === "staff-schedule") loadOnCall();
     if (panel === "security") {
       loadMfaStatus();
       loadPasskeys();
@@ -1304,6 +1305,7 @@ async function refreshPeoplePickers() {
   fillPeopleSelect(document.getElementById("groupMembers"), { includeSelf: false, selfActorId: me });
   fillPeopleSelect(document.getElementById("scheduleActorId"));
   fillPeopleSelect(document.getElementById("scheduleViewActorId"));
+  fillPeopleSelect(document.getElementById("onCallActorId"));
   fillMatterResponsibleAttorneySelect();
   fillAppointmentAttorneySelect();
   // Default the schedule pickers to yourself — by far the common case.
@@ -3551,6 +3553,108 @@ document.getElementById("loadScheduleForActor").addEventListener("click", async 
   }
 });
 
+/* ===== On call for urgent calls (Schedule panel) =====
+   Who the urgent-call pager wakes, besides the server's fixed lists
+   (core/on-call.ts). Everyone on staff sees it; an attorney sets it. The
+   card only appears where there's a phone line, since paging about its
+   calls is all the rota is for. */
+function onCallWhen(iso) {
+  return new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function onCallReach(shift) {
+  if (shift.unreachableBecause) return `Can't be paged: ${shift.unreachableBecause}.`;
+  const ways = [shift.pageable.email ? "email" : "", shift.pageable.sms ? "text" : ""].filter(Boolean);
+  return `Paged by ${ways.join(" and ")}.`;
+}
+
+async function loadOnCall() {
+  const card = document.getElementById("onCallCard");
+  if (!card) return;
+  await capabilitiesReady;
+  if (!capabilities?.callFollowUps) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const attorney = currentRole === "attorney";
+  document.getElementById("onCallForm").hidden = !attorney;
+  const zone = document.getElementById("onCallZone");
+  zone.hidden = !attorney;
+  if (attorney) {
+    zone.textContent = `Times are in your time zone (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`;
+    fillPeopleSelect(document.getElementById("onCallActorId"));
+  }
+  const list = document.getElementById("onCallList");
+  try {
+    const { shifts } = await api("/api/on-call");
+    list.innerHTML = "";
+    if (shifts.length === 0) {
+      list.innerHTML = '<li class="static empty">Nobody is on the rota, so urgent calls page only the people the server lists.</li>';
+    }
+    for (const shift of shifts) {
+      const li = document.createElement("li");
+      li.classList.add("static");
+      li.innerHTML = `
+        <strong>${escapeHtml(shift.name)}</strong>
+        ${shift.current ? '<span class="badge approved">on call now</span>' : ""}
+        ${shift.unreachableBecause ? '<span class="badge rejected">can\'t be paged</span>' : ""}
+        <div class="meta">${escapeHtml(onCallWhen(shift.startsAt))} until ${escapeHtml(onCallWhen(shift.endsAt))}</div>
+        ${shift.note ? `<div class="meta">${escapeHtml(shift.note)}</div>` : ""}
+        <div class="meta">${escapeHtml(onCallReach(shift))}</div>
+      `;
+      if (attorney) {
+        const actions = document.createElement("div");
+        actions.className = "actions mt-sm";
+        const remove = mkButton("Remove", async () => {
+          if (!confirm(`Take ${shift.name} off the rota for ${onCallWhen(shift.startsAt)} until ${onCallWhen(shift.endsAt)}?`)) return;
+          showError("");
+          try {
+            await api(`/api/on-call/${encodeURIComponent(shift.id)}`, { method: "DELETE" });
+            await loadOnCall();
+            showToast("Shift removed.", "success");
+          } catch (err) {
+            showError(err.message);
+          }
+        });
+        remove.classList.add("danger");
+        actions.appendChild(remove);
+        li.appendChild(actions);
+      }
+      list.appendChild(li);
+    }
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+document.getElementById("addOnCallShift")?.addEventListener("click", async () => {
+  showError("");
+  const start = document.getElementById("onCallStart").value;
+  const end = document.getElementById("onCallEnd").value;
+  if (!start || !end) {
+    showError("Choose when the shift starts and when it ends.");
+    return;
+  }
+  try {
+    // The pickers are in this browser's zone; the server is sent the instant.
+    await api("/api/on-call", {
+      method: "POST",
+      body: JSON.stringify({
+        actorId: document.getElementById("onCallActorId").value,
+        startsAt: new Date(start).toISOString(),
+        endsAt: new Date(end).toISOString(),
+        note: document.getElementById("onCallNote").value,
+      }),
+    });
+    document.getElementById("onCallNote").value = "";
+    await loadOnCall();
+    showToast("Shift added to the rota.", "success");
+  } catch (err) {
+    showError(err.message);
+  }
+});
+
 /* ===== Billing ===== */
 let lastBillingMatterEntries = [];
 let lastBillingMineEntries = [];
@@ -4610,7 +4714,7 @@ function renderCallPaging(paging) {
   }
   if (!paging.configured) {
     status.textContent =
-      "Urgent calls don't page anyone yet, so they wait here until someone looks. Whoever runs Docket can set URGENT_CALL_ALERT_EMAILS and/or URGENT_CALL_ALERT_SMS.";
+      "Urgent calls don't page anyone yet, so they wait here until someone looks. Whoever runs Docket can set URGENT_CALL_ALERT_EMAILS and/or URGENT_CALL_ALERT_SMS, or set up mail or texting so the on-call rota on the Schedule panel can be paged.";
     test.hidden = true;
     return;
   }
@@ -4623,12 +4727,22 @@ function renderCallPaging(paging) {
   };
   const first = ways(paging);
   const esc = paging.escalation;
-  const parts = [first ? `An urgent call pages ${first} the moment it comes in, and a page that fails is tried once more.` : "An urgent call pages nobody straight away."];
+  // With a rota, whoever is on call is paged too: say who that is now.
+  const rota = paging.onCall;
+  const onCallNow = rota ? ways(rota) : "";
+  const firstParts = [first, rota ? "whoever is on call" : ""].filter(Boolean).join(", plus ");
+  const parts = [
+    firstParts
+      ? `An urgent call pages ${firstParts} the moment it comes in, and a page that fails is tried once more.${
+          rota ? ` On call right now: ${onCallNow || "nobody (the Schedule panel has the rota)"}.` : ""
+        }`
+      : "An urgent call pages nobody straight away.",
+  ];
   if (esc) {
     const within = `${esc.afterMinutes} minute${esc.afterMinutes === 1 ? "" : "s"}`;
     parts.push(
       esc.samePeople
-        ? `If nobody marks it called back within ${within}, they're paged again.`
+        ? `If nobody marks it called back within ${within}, ${rota ? "they're paged again, with whoever is on call by then" : "they're paged again"}.`
         : `If nobody marks it called back within ${within}, or no page gets through, it ${first ? "also pages" : "pages"} ${ways(esc, Boolean(first))}.`,
     );
   } else {

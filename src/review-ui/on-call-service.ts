@@ -1,0 +1,169 @@
+import { AccessDeniedError, type Actor } from "../core/types.js";
+import type { AuditLog } from "../core/audit.js";
+import { parseZonedInstant, zonedInstantProblem } from "../core/instant.js";
+import { OnCallError, OnCallRota, type OnCallShift } from "../core/on-call.js";
+
+/**
+ * Backs the Schedule panel's "On call for urgent calls" card, and tells
+ * the urgent-call pager who to wake (see `core/on-call.ts`).
+ *
+ * Anyone on staff can read the rota: the receptionist taking a call
+ * needs to know who's covering as much as anyone. Adding or removing a
+ * shift is attorney-only and audited, since it decides who is paged about
+ * an arrest at 2am, and a rota someone could quietly empty is one nobody
+ * can rely on.
+ */
+export interface OnCallPerson {
+  actorId: string;
+  displayName: string;
+  role: string;
+  disabled: boolean;
+  email?: string;
+  phone?: string;
+}
+
+export interface OnCallShiftView extends OnCallShift {
+  name: string;
+  /** Covers the moment the list was read. */
+  current: boolean;
+  /** Which of this person's contacts a page can actually use on this server. */
+  pageable: { email: boolean; sms: boolean };
+  /** Why a page can't reach them at all, when it can't. */
+  unreachableBecause?: string;
+}
+
+/** An account's phone in the form a text can go to, or undefined. Spaces, dashes, dots and brackets are ignored. */
+export function textablePhone(phone: string | undefined): string | undefined {
+  const compact = (phone ?? "").replace(/[\s\-().]/g, "");
+  return /^\+[1-9]\d{6,14}$/.test(compact) ? compact : undefined;
+}
+
+function requireStaff(actor: Actor): void {
+  if (actor.role === "system" || actor.role === "client" || actor.role === "anonymous") {
+    throw new AccessDeniedError("the on-call rota is for staff");
+  }
+}
+
+function requireAttorney(actor: Actor, what: string): void {
+  if (actor.role !== "attorney") throw new AccessDeniedError(`${what} the on-call rota is attorney-only`);
+}
+
+export class OnCallService {
+  #rota: OnCallRota;
+  #auditLog: AuditLog;
+  #person: (actorId: string) => OnCallPerson | undefined;
+  #channels: { email: boolean; sms: boolean };
+  #now: () => Date;
+
+  constructor(params: {
+    rota: OnCallRota;
+    auditLog: AuditLog;
+    /** The account behind an actor id: its name, role, and the contacts on it. */
+    person: (actorId: string) => OnCallPerson | undefined;
+    /** Which ways of paging this server has: a mail server, and Twilio texting. */
+    channels: { email: boolean; sms: boolean };
+    now?: () => Date;
+  }) {
+    this.#rota = params.rota;
+    this.#auditLog = params.auditLog;
+    this.#person = params.person;
+    this.#channels = params.channels;
+    this.#now = params.now ?? (() => new Date());
+  }
+
+  /** What's on now and what's coming. Ended shifts stay in the store as a record, but off this list. */
+  list(actor: Actor): { shifts: OnCallShiftView[]; channels: { email: boolean; sms: boolean } } {
+    requireStaff(actor);
+    const now = this.#now();
+    return { shifts: this.#rota.listFrom(now).map((s) => this.#view(s, now)), channels: { ...this.#channels } };
+  }
+
+  add(actor: Actor, input: { actorId?: unknown; startsAt?: unknown; endsAt?: unknown; note?: unknown }): OnCallShiftView {
+    requireAttorney(actor, "adding to");
+    const actorId = typeof input.actorId === "string" ? input.actorId.trim() : "";
+    const person = actorId ? this.#person(actorId) : undefined;
+    // Exact id, an account on staff, and able to sign in: a typo, a client
+    // or someone who has left would be a shift that pages nobody.
+    if (!person || person.actorId !== actorId) throw new OnCallError(`no staff account '${actorId}' — choose someone from the list`);
+    if (person.role === "client") throw new OnCallError("a client account can't be on call");
+    if (person.disabled) throw new OnCallError(`${person.displayName}'s account is disabled`);
+    const startsAt = parseZonedInstant(input.startsAt);
+    if (!startsAt) throw new OnCallError(zonedInstantProblem("startsAt", input.startsAt));
+    const endsAt = parseZonedInstant(input.endsAt);
+    if (!endsAt) throw new OnCallError(zonedInstantProblem("endsAt", input.endsAt));
+    const now = this.#now();
+    const shift = this.#rota.add(
+      { actorId, startsAt, endsAt, ...(typeof input.note === "string" ? { note: input.note } : {}), createdBy: actor.id },
+      now,
+    );
+    this.#auditLog.append({
+      actor,
+      matterId: undefined,
+      action: "on_call_shift_added",
+      detail: `shift=${shift.id} person=${actorId} from=${shift.startsAt} to=${shift.endsAt}`,
+    });
+    return this.#view(shift, now);
+  }
+
+  remove(actor: Actor, id: string): OnCallShiftView {
+    requireAttorney(actor, "removing from");
+    const now = this.#now();
+    const shift = this.#rota.remove(id, now);
+    this.#auditLog.append({
+      actor,
+      matterId: undefined,
+      action: "on_call_shift_removed",
+      detail: `shift=${shift.id} person=${shift.actorId} from=${shift.startsAt} to=${shift.endsAt}`,
+    });
+    return this.#view(shift, now);
+  }
+
+  /**
+   * Who to page about a call that came in at `at`: the email and texting
+   * number on the account of everyone whose shift covers it. A disabled
+   * account is skipped. Each address once, however many shifts name it.
+   */
+  recipientsAt(at: Date): { emails: string[]; phones: string[] } {
+    const emails = new Set<string>();
+    const phones = new Set<string>();
+    for (const shift of this.#rota.onCallAt(at)) {
+      const person = this.#person(shift.actorId);
+      if (!person || person.disabled) continue;
+      if (person.email) emails.add(person.email);
+      const phone = textablePhone(person.phone);
+      if (phone) phones.add(phone);
+    }
+    return { emails: [...emails], phones: [...phones] };
+  }
+
+  #view(shift: OnCallShift, now: Date): OnCallShiftView {
+    const person = this.#person(shift.actorId);
+    const t = now.getTime();
+    const current = Date.parse(shift.startsAt) <= t && t < Date.parse(shift.endsAt);
+    const phone = textablePhone(person?.phone);
+    const pageable = {
+      email: Boolean(person && !person.disabled && person.email && this.#channels.email),
+      sms: Boolean(person && !person.disabled && phone && this.#channels.sms),
+    };
+    return {
+      ...shift,
+      name: person?.displayName ?? shift.actorId,
+      current,
+      pageable,
+      ...(pageable.email || pageable.sms ? {} : { unreachableBecause: this.#whyUnreachable(person) }),
+    };
+  }
+
+  #whyUnreachable(person: OnCallPerson | undefined): string {
+    if (!person) return "this account no longer exists";
+    if (person.disabled) return "this account is disabled";
+    if (!person.email && !person.phone) return "there's no email or phone on this account; add one in Accounts";
+    const reasons: string[] = [];
+    if (person.email && !this.#channels.email) reasons.push("email paging isn't set up on this server (SMTP_HOST and SMTP_FROM)");
+    if (person.phone && !textablePhone(person.phone)) reasons.push("the phone on this account isn't in international form, like +15551234567");
+    else if (person.phone && !this.#channels.sms) reasons.push("texting isn't set up on this server (TWILIO_SMS_FROM_NUMBER)");
+    if (!person.email && this.#channels.email) reasons.push("there's no email on this account");
+    if (!person.phone && this.#channels.sms) reasons.push("there's no phone on this account");
+    return reasons.join("; ");
+  }
+}

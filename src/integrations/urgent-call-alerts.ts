@@ -45,6 +45,15 @@ import type { SmsSender } from "./sms-sender.js";
  * a restart doesn't lose an escalation that was due. It only looks at
  * calls from the last day, so switching escalation on doesn't page anyone
  * about last week's calls.
+ *
+ * **Who's on call.** Besides the fixed lists, a page goes to whoever the
+ * firm's rota (`core/on-call.ts`) has on call when the call came in, at
+ * the email and phone on their account. An escalation with its own list
+ * pages that list; one without pages the first round again, which means
+ * whoever is on call when it escalates. Each address is paged once,
+ * however many ways it's listed. With a rota and nobody on it, a call is
+ * still written down and shown on Home, and the audit log says nobody
+ * was paged (`call_follow_up_not_paged`).
  */
 const ALERT_ACTOR: Actor = { id: "voice-line", role: "receptionist" };
 
@@ -144,6 +153,8 @@ export interface UrgentCallAlerterParams {
   sms?: SmsSender;
   smsTo?: string[];
   escalation?: UrgentCallEscalation;
+  /** Who the firm's rota has on call at an instant (see `OnCallService.recipientsAt`). */
+  onCall?: (at: Date) => { emails: string[]; phones: string[] };
   firmName?: string;
   timeZone?: string;
   dashboardUrl?: string;
@@ -165,30 +176,46 @@ export class UrgentCallAlerter {
     this.#now = params.now ?? (() => new Date());
   }
 
-  /** Whether any page can reach anyone, first or on escalation. */
+  /** Whether any page can reach anyone, first or on escalation: a fixed list, or a rota and a way to send. */
   get configured(): boolean {
-    return this.#recipients("first").length > 0 || (this.#p.escalation !== undefined && this.#recipients("escalation").length > 0);
+    return (
+      this.#fixedRecipients("first").length > 0 ||
+      (this.#p.escalation !== undefined && this.#fixedRecipients("escalation").length > 0) ||
+      this.#usesRota()
+    );
   }
 
-  /** How many people each channel reaches, for the panel; never the addresses. */
+  /** How many people each channel reaches, for the panel; never the addresses. `onCall` counts whoever is covering now. */
   get summary(): {
     email: number;
     sms: number;
+    onCall?: { email: number; sms: number };
     escalation?: { afterMinutes: number; email: number; sms: number; samePeople: boolean };
   } {
     const count = (r: Recipient[]) => ({ email: r.filter((x) => x.channel === "email").length, sms: r.filter((x) => x.channel === "sms").length });
-    const first = count(this.#recipients("first"));
+    const first = count(this.#fixedRecipients("first"));
     const esc = this.#p.escalation;
     return {
       ...first,
-      ...(esc ? { escalation: { afterMinutes: esc.afterMinutes, ...count(this.#recipients("escalation")), samePeople: !this.#hasOwnEscalationList() } } : {}),
+      ...(this.#usesRota() ? { onCall: count(this.#onCallRecipients(this.#now())) } : {}),
+      ...(esc ? { escalation: { afterMinutes: esc.afterMinutes, ...count(this.#fixedRecipients("escalation")), samePeople: !this.#hasOwnEscalationList() } } : {}),
     };
   }
 
   /** Pages everyone about one urgent call. Never throws; every attempt is written onto the call. */
   async alert(call: CallFollowUp): Promise<void> {
-    if (!call.urgent || this.#recipients("first").length === 0) return;
-    const results = await this.#send(this.#recipients("first"), renderUrgentCallAlert(call, this.#renderOpts()));
+    if (!call.urgent) return;
+    // Whoever was on call when the call came in.
+    const to = this.#recipients("first", new Date(call.receivedAt));
+    if (to.length === 0) {
+      // With a rota, an empty night is worth knowing about afterwards.
+      if (this.#usesRota()) {
+        this.#audit("call_follow_up_not_paged", `call_${call.callId}`, `${call.id}: nobody is listed or on call to page`);
+        this.#p.onRecorded?.();
+      }
+      return;
+    }
+    const results = await this.#send(to, renderUrgentCallAlert(call, this.#renderOpts()));
     this.#record(call.id, results, "first");
     this.#audit("call_follow_up_alerted", `call_${call.callId}`, `${call.id}: ${describe(results)}`);
     this.#p.onRecorded?.();
@@ -228,7 +255,8 @@ export class UrgentCallAlerter {
         // Tried, tried again, and nobody got it: waiting longer helps no one.
         const nobodyReached = call.retriedAt !== undefined && call.alerts.length > 0 && !call.alerts.some((a) => a.ok);
         if (!overdue && !nobodyReached) continue;
-        const to = this.#recipients("escalation");
+        // Without its own list, an escalation pages whoever is on call now.
+        const to = this.#recipients("escalation", new Date(now));
         if (to.length === 0) continue;
         const reason: EscalationReason = overdue ? { minutes: esc.afterMinutes } : { nobodyReached: true };
         const results = await this.#send(to, renderUrgentCallAlert(call, { ...this.#renderOpts(), escalation: reason }));
@@ -297,13 +325,39 @@ export class UrgentCallAlerter {
     return (esc?.emailTo?.length ?? 0) > 0 || (esc?.smsTo?.length ?? 0) > 0;
   }
 
-  #recipients(which: "first" | "escalation"): Recipient[] {
+  /** Everyone a round pages: its fixed list, and for the first round (or an escalation without its own list) whoever is on call at `at`. */
+  #recipients(which: "first" | "escalation", at: Date = this.#now()): Recipient[] {
+    const fixed = this.#fixedRecipients(which);
+    const own = which === "escalation" && this.#hasOwnEscalationList();
+    return uniqueRecipients(own ? fixed : [...fixed, ...this.#onCallRecipients(at)]);
+  }
+
+  #fixedRecipients(which: "first" | "escalation"): Recipient[] {
     const own = which === "escalation" && this.#hasOwnEscalationList();
     const emailTo = own ? this.#p.escalation?.emailTo : this.#p.emailTo;
     const smsTo = own ? this.#p.escalation?.smsTo : this.#p.smsTo;
     const email = this.#p.email?.canSend ? (emailTo ?? []).map((to) => ({ channel: "email" as const, to })) : [];
     const sms = this.#p.sms?.canSend ? (smsTo ?? []).map((to) => ({ channel: "sms" as const, to })) : [];
     return [...email, ...sms];
+  }
+
+  #onCallRecipients(at: Date): Recipient[] {
+    if (!this.#p.onCall) return [];
+    let found: { emails: string[]; phones: string[] };
+    try {
+      found = this.#p.onCall(at);
+    } catch {
+      // A rota that can't be read mustn't stop the fixed lists being paged.
+      return [];
+    }
+    const email = this.#p.email?.canSend ? found.emails.map((to) => ({ channel: "email" as const, to })) : [];
+    const sms = this.#p.sms?.canSend ? found.phones.map((to) => ({ channel: "sms" as const, to })) : [];
+    return [...email, ...sms];
+  }
+
+  /** A rota is wired in and there's a way to send through. */
+  #usesRota(): boolean {
+    return this.#p.onCall !== undefined && Boolean(this.#p.email?.canSend || this.#p.sms?.canSend);
   }
 
   async #send(to: Recipient[], content: UrgentCallAlertContent): Promise<SendResult[]> {

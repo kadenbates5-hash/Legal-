@@ -1,3 +1,5 @@
+import { OnCallError } from "../core/on-call.js";
+import type { OnCallService } from "./on-call-service.js";
 import { MatterIdError } from "../core/matter-id.js";
 import { TextTooLongError } from "../core/text-limits.js";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
@@ -440,6 +442,7 @@ function errorStatus(err: unknown): number {
   if (err instanceof HighSensitivityError) return 409;
   if (err instanceof AssistantBusyError) return 409;
   if (err instanceof PayrollError) return 400;
+  if (err instanceof OnCallError) return { invalid: 400, not_found: 404, conflict: 409 }[err.kind];
   if (err instanceof TimeClockError) {
     // The error says which it is; "already clocked in" / "already posted"
     // are conflicts with the clock's current state, not malformed input.
@@ -628,6 +631,8 @@ export interface ReviewServerOptions {
   staff?: StaffService;
   messaging?: MessagingService;
   staffSchedule?: StaffScheduleService;
+  /** Enables `/api/on-call` (who is on call for urgent calls; see core/on-call.ts). Absent means 404. */
+  onCall?: OnCallService;
   billingHours?: BillingHoursService;
   pdfReports?: PdfReportService;
   matters?: MattersService;
@@ -748,6 +753,7 @@ async function handleRequest(
     staff,
     messaging,
     staffSchedule,
+    onCall,
     billingHours,
     pdfReports,
     matters,
@@ -1653,6 +1659,31 @@ async function handleRequest(
         return;
       }
       await handleMessagingRequest(messaging, req, res, actor, url, onMutated);
+      return;
+    }
+
+    if (url.pathname === "/api/on-call" || url.pathname.startsWith("/api/on-call/")) {
+      if (!onCall) {
+        sendJson(res, 404, { error: "the on-call rota is not configured on this server" });
+        return;
+      }
+      const segments = pathSegments(url, /^\/api\/on-call\/?/);
+      if (segments.length === 0 && req.method === "GET") {
+        sendJson(res, 200, onCall.list(actor));
+        return;
+      }
+      if (segments.length === 0 && req.method === "POST") {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, onCall.add(actor, { actorId: body["actorId"], startsAt: body["startsAt"], endsAt: body["endsAt"], note: body["note"] }));
+        onMutated?.();
+        return;
+      }
+      if (segments.length === 1 && req.method === "DELETE") {
+        sendJson(res, 200, onCall.remove(actor, segments[0]!));
+        onMutated?.();
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
       return;
     }
 

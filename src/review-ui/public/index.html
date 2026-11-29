@@ -891,6 +891,19 @@
         </div>
         <ul id="scheduleForActorList" class="list"></ul>
       </div>
+      <div class="card" id="onCallCard" hidden>
+        <h3>On call for urgent calls</h3>
+        <p class="meta">When the phone line takes an emergency or crisis call, whoever is on call then is paged at the email and phone on their account, as well as anyone the server lists. An attorney sets the rota.</p>
+        <div class="field-row" id="onCallForm" hidden>
+          <label class="field">Who <select id="onCallActorId"></select></label>
+          <label class="field">From <input id="onCallStart" type="datetime-local" /></label>
+          <label class="field">Until <input id="onCallEnd" type="datetime-local" /></label>
+          <label class="field grow">Note (optional) <input id="onCallNote" maxlength="2000" placeholder="e.g. covering for Dana" /></label>
+          <button class="btn primary" id="addOnCallShift">Add shift</button>
+        </div>
+        <p class="meta" id="onCallZone" hidden></p>
+        <ul id="onCallList" class="list"></ul>
+      </div>
     </section>
 
     <!-- ===== Billing (paralegal/attorney) ===== -->

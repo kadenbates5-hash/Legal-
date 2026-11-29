@@ -37,7 +37,7 @@ export class CallFollowUpService {
   }
 
   /** Whether urgent calls page anyone, and how many people each way reaches — never who. */
-  alerting(actor: Actor): { configured: boolean; email: number; sms: number } {
+  alerting(actor: Actor): { configured: boolean; email: number; sms: number; onCall?: { email: number; sms: number } } {
     requireCallStaff(actor);
     return this.#alerter ? { configured: this.#alerter.configured, ...this.#alerter.summary } : { configured: false, email: 0, sms: 0 };
   }

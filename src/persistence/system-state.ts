@@ -22,6 +22,7 @@ import { CalendarConnectionStore, type CalendarConnection } from "../core/calend
 import { ESignatureStore, type SignatureEnvelope } from "../core/esignature.js";
 import { BookingRequestStore, type BookingRequest } from "../core/booking-requests.js";
 import { CallFollowUpStore, type CallFollowUp } from "../core/call-follow-ups.js";
+import { OnCallRota, type OnCallShift } from "../core/on-call.js";
 import type { FirmConfig } from "../config/firm-config.js";
 import { fileStateStore, type StateStore } from "./state-store.js";
 
@@ -87,6 +88,8 @@ export interface SystemStateSnapshot {
   /** Self-service booking requests from the public booking page (see core/booking-requests.ts). */
   bookingRequests?: BookingRequest[];
   callFollowUps?: CallFollowUp[];
+  /** Who is on call for urgent calls, and when (see core/on-call.ts). */
+  onCall?: OnCallShift[];
 }
 
 export interface SystemState {
@@ -115,6 +118,7 @@ export interface SystemState {
   esignatures: ESignatureStore;
   bookingRequests: BookingRequestStore;
   callFollowUps: CallFollowUpStore;
+  onCall: OnCallRota;
 }
 
 export interface LoadSystemStateOptions {
@@ -151,6 +155,7 @@ function emptySnapshot(): SystemStateSnapshot {
     esignatures: [],
     bookingRequests: [],
     callFollowUps: [],
+    onCall: [],
   };
 }
 
@@ -188,6 +193,7 @@ export async function loadSystemState(source: string | StateStore, options?: Loa
   const esignatures = ESignatureStore.fromSnapshot(snapshot.esignatures ?? []);
   const bookingRequests = BookingRequestStore.fromSnapshot(snapshot.bookingRequests ?? []);
   const callFollowUps = CallFollowUpStore.fromSnapshot(snapshot.callFollowUps ?? []);
+  const onCall = OnCallRota.fromSnapshot(snapshot.onCall ?? []);
   return {
     auditLog,
     auditAnchors: (snapshot.auditAnchors ?? []).map((a) => ({ ...a })),
@@ -213,6 +219,7 @@ export async function loadSystemState(source: string | StateStore, options?: Loa
     esignatures,
     bookingRequests,
     callFollowUps,
+    onCall,
   };
 }
 
@@ -244,6 +251,7 @@ export async function saveSystemState(source: string | StateStore, state: System
     esignatures: state.esignatures.toSnapshot(),
     bookingRequests: state.bookingRequests.toSnapshot(),
     callFollowUps: state.callFollowUps.toSnapshot(),
+    onCall: state.onCall.toSnapshot(),
   };
   await resolveStore(source).write(snapshot);
 }

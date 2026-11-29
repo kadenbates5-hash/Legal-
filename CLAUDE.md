@@ -1608,9 +1608,63 @@ could believe someone would be paged when nobody could be.
   and failed badges on two urgent calls, at desktop and phone width,
   with no errors.
 
-What this doesn't do: know who is on call tonight. The lists are fixed
-in configuration, and everyone on a list is paged every time. Nor does
-it escalate more than once, or page by voice call.
+**Who's on call** (`core/on-call.ts`, `review-ui/on-call-service.ts`).
+The lists above are fixed in configuration, so the same people were woken
+by every 2am arrest call, whoever was actually covering that night. A
+firm sharing nights and weekends had to page everyone every time, or
+redeploy with new lists for each rotation. The rota is the firm's own
+record of who's on call, kept in Docket and set from the Schedule panel.
+
+- *A shift* is one person from an instant to an instant, each with its
+  zone (the panel's pickers are the browser's local time, sent as an
+  instant, and the card says which zone). Shifts may overlap and may
+  start in the past. One that has already ended, ends before it starts,
+  or runs over 14 days (almost always a typed year gone wrong) is
+  refused. An ended shift can't be removed, since it's the record of who
+  was on call when a call came in. The person must be an enabled staff
+  account, by exact actor id, and a client never can be.
+- *Who is paged.* The first page goes to the fixed lists plus whoever's
+  shift covers the moment the call came in, at the email and phone on
+  their account. An escalation with its own list pages that list; one
+  without pages the first round again, which means whoever is on call
+  when it escalates, so a night shift handing over at 8am hands over the
+  escalation too. Each address is paged once, however many ways it's
+  listed. A phone is texted only if it reads as international form
+  (`+15551234567`) once spaces, dashes and brackets are dropped
+  (`textablePhone()`), since that's what Twilio takes. A disabled
+  account is skipped. A rota that can't be read never stops the fixed
+  lists being paged. With a rota and nobody on it, the call is still
+  written down and shown on Home, and `call_follow_up_not_paged` says
+  nobody was paged.
+- *Who can see and change it.* Everyone on staff reads the rota, since
+  the receptionist taking a call needs to know who's covering. Adding
+  or removing a shift is attorney-only and audited
+  (`on_call_shift_added`/`_removed`), since it decides who is woken at
+  2am. Each shift says whether it can actually page its person, and if
+  not, why: no contact on the account, an email with no mail server,
+  a phone not in international form, or no Twilio texting.
+- *Configuration.* None of its own. The pager now exists whenever
+  there's a phone line and a way to send (`SMTP_HOST`/`SMTP_FROM`, or
+  `TWILIO_SMS_FROM_NUMBER`), not only when a fixed list is set, and
+  `URGENT_CALL_ESCALATE_AFTER_MINUTES` alone is accepted when a rota can
+  be paged. The Schedule panel's card appears only with a phone line.
+  Home's paging line says "plus whoever is on call" and who's covering
+  right now (as counts, as before), and "Send a test page" reaches the
+  people on call too. Routes: `GET /api/on-call` (staff),
+  `POST /api/on-call` `{ actorId, startsAt, endsAt, note }` and
+  `DELETE /api/on-call/:id` (attorney). Persisted as `onCall`.
+- `test/on-call-rota.test.ts` pins the rota, the service, the pager and
+  the routes. Verified live with a phone line, a stand-in mail server
+  and no fixed list: an attorney put themselves on call from the
+  Schedule panel, Home's line read "On call right now: 1 person by
+  email", and "Send a test page" reached their account's address through
+  the real SMTP client. A paralegal with no contact on file showed
+  "can't be paged" with the reason, and saw the rota without the form,
+  at desktop and phone width with no errors.
+
+What this doesn't do: rotate on its own (a shift is added by hand; a
+repeating weekly pattern isn't built), escalate more than once, or page
+by voice call.
 
 `createReviewServer`'s signature changed as part of this: it now takes a
 single `ReviewServerOptions` object (`{ scheduling?, intake?, accounts?,
@@ -4862,6 +4916,7 @@ GOOGLE_SERVICE_ACCOUNT_EMAIL=... GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY=... GOOGLE_C
 # ... TWILIO_TRANSFER_NUMBER=+15551234567 npm run start:review-ui         # optional — put emergencies and other handoffs through to this number; without it callers are told someone will call back, and every such call goes on Home's "Calls to return" (see "Handoffs on a real call")
 # ... URGENT_CALL_ALERT_EMAILS=oncall@firm.example URGENT_CALL_ALERT_SMS=+15551230000 npm run start:review-ui  # optional — page these people the moment the phone line writes down an emergency or crisis call (emails need SMTP_HOST/SMTP_FROM; texts need TWILIO_SMS_FROM_NUMBER); see "Paging about an urgent call"
 # ... URGENT_CALL_ESCALATION_EMAILS=partner@firm.example URGENT_CALL_ESCALATION_SMS=+15551239999 URGENT_CALL_ESCALATE_AFTER_MINUTES=15 npm run start:review-ui  # optional — page these people too when an urgent call isn't marked called back in time (or no page got through); a time alone pages the first list again
+# (no config needed) the on-call rota on the Schedule panel — with a phone line and mail or Twilio texting set up, whoever is on call is paged about an urgent call too, at the email/phone on their account (see "Who's on call")
 # SMTP_HOST=smtp.example.com SMTP_FROM=... PUBLIC_BASE_URL=https://docket.example.com npm run start:review-ui  # enable self-service "forgot password" email links (reuses PUBLIC_BASE_URL and whichever SMTP_* vars are already set for invoices — see "Self-service password reset")
 # (no config needed) "Download calendar (.ics)" on the Deadlines and Scheduling panels — the caller's own deadlines/appointments as a calendar file; see "Calendar file export (.ics)"
 # (no config needed) the Import panel is always on for attorneys — CSV exports from Clio/MyCase/PracticePanther or a spreadsheet; see "Importing from another system (CSV)"
@@ -4923,9 +4978,8 @@ above). Still open:
   number's voice webhook at `/api/voice/twilio/incoming`) — see
   "Telephony integration — Twilio" above for what's code vs. what's a
   one-time console step; the code side is done
-- An on-call rota for urgent-call paging. Pages go to fixed lists
-  (`URGENT_CALL_ALERT_EMAILS`/`_SMS`, and `URGENT_CALL_ESCALATION_*` for
-  an unanswered call), every time (see "Paging about an urgent call")
+- A repeating on-call pattern. The rota (see "Who's on call") takes one
+  shift at a time, added by hand on the Schedule panel
 - Voicebox's specific caveats remain (see "Voicebox voice integration"
   above): best-effort `/transcribe` contract, no concurrency/uptime
   guarantees, must run co-located with whatever answers the call
