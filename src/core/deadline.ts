@@ -10,6 +10,7 @@
  * deadline type. If two sources disagree, that's a conflict — surfaced
  * immediately, never silently resolved by picking one.
  */
+import { matterIdProblem } from "./matter-id.js";
 import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { isCalendarDate } from "./calendar-date.js";
 
@@ -52,6 +53,8 @@ export function checkDeadlineInput(params: { matterId: string; type: unknown; da
   if (typeof params.matterId !== "string" || params.matterId.trim() === "") {
     throw new DeadlineError("a deadline needs the matter it belongs to");
   }
+  const matterIdIssue = matterIdProblem(params.matterId);
+  if (matterIdIssue) throw new DeadlineError(matterIdIssue);
   if (!isDeadlineType(params.type)) {
     throw new DeadlineError(`deadline type must be one of ${DEADLINE_TYPES.join(", ")} (got ${JSON.stringify(params.type ?? null)})`);
   }

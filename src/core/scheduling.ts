@@ -1,3 +1,4 @@
+import { assertMatterId } from "./matter-id.js";
 import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { isWithinBusinessHours, type FirmConfig } from "../config/firm-config.js";
 import type { AccessControl } from "./access-control.js";
@@ -148,6 +149,9 @@ export class SchedulingService {
   }
 
   scheduleConsultation(actor: Actor, params: ScheduleConsultationParams): Appointment {
+    // Checked here too: a service built without an AccessControl (a test,
+    // a host process) never reaches authorize().
+    assertMatterId(params.matterId);
     this.#authorize(actor, params.matterId);
 
     if (params.attorneyId !== undefined) this.#assertKnownAttorney(params.attorneyId);

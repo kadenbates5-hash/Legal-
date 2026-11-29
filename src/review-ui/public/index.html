@@ -226,7 +226,7 @@
       <div class="card">
         <h3>Check status</h3>
         <div class="field-row">
-          <label class="field">Matter ID <input id="deadlineMatterId" list="matterOptions" autocomplete="off" value="m1" /></label>
+          <label class="field">Matter ID <input id="deadlineMatterId" list="matterOptions" maxlength="200" autocomplete="off" value="m1" /></label>
           <label class="field">Type
             <select id="deadlineType">
               <option value="speedy_trial">speedy_trial</option>
@@ -286,7 +286,7 @@
       <div class="card">
         <h3>Book a consultation</h3>
         <div class="field-row">
-          <label class="field">Matter ID <input id="apptMatterId" list="matterOptions" autocomplete="off" value="m1" /></label>
+          <label class="field">Matter ID <input id="apptMatterId" list="matterOptions" maxlength="200" autocomplete="off" value="m1" /></label>
           <label class="field">Start (local) <input id="apptStartTime" type="datetime-local" /></label>
           <label class="field">Attorney <select id="apptAttorneyId"><option value="">Assign from firm settings</option></select></label>
           <label class="field">Practice area <input id="apptPracticeArea" value="criminal-law" /></label>
@@ -297,7 +297,7 @@
       <div class="card">
         <div class="field-row">
           <h3 class="row-title">Appointments</h3>
-          <label class="field">Matter ID <input id="scheduleListMatterId" list="matterOptions" autocomplete="off" placeholder="matter to list" /></label>
+          <label class="field">Matter ID <input id="scheduleListMatterId" list="matterOptions" maxlength="200" autocomplete="off" placeholder="matter to list" /></label>
           <button class="btn" id="refreshAppointments">Refresh</button>
           <button class="btn" data-calendar-export>Download calendar (.ics)</button>
         </div>
@@ -371,7 +371,7 @@
       <p class="subtitle">Draft engagement letters, motions, discovery requests, research summaries, and billing narratives. Every draft is scoped to one matter and submits into the attorney's Review Queue — nothing here reaches a client on its own.</p>
       <div class="card">
         <div class="field-row">
-          <label class="field">Matter ID <input id="draftingMatterId" list="matterOptions" autocomplete="off" placeholder="matter to draft on" /></label>
+          <label class="field">Matter ID <input id="draftingMatterId" list="matterOptions" maxlength="200" autocomplete="off" placeholder="matter to draft on" /></label>
           <button class="btn" id="loadMatterDrafts">Load matter</button>
         </div>
       </div>
@@ -517,7 +517,7 @@
       <p class="subtitle">Get an already-uploaded PDF or an attorney-released draft actually signed. A draft can only be sent once it's <code>released</code> — this is never a second way around the Review Queue.</p>
       <div class="card">
         <div class="field-row">
-          <label class="field">Matter ID <input id="signaturesMatterId" list="matterOptions" autocomplete="off" placeholder="matter to send from" /></label>
+          <label class="field">Matter ID <input id="signaturesMatterId" list="matterOptions" maxlength="200" autocomplete="off" placeholder="matter to send from" /></label>
           <button class="btn" id="loadSignatures">Load matter</button>
         </div>
       </div>
@@ -590,7 +590,7 @@
         <h3>Matter record</h3>
         <p class="subtitle-inline">Who the client and opposing parties are, and the case details worth having on hand without opening a file. Parties are what every future conflicts check searches, so keeping them accurate is what makes screening work. Editing is attorney-only.</p>
         <div class="field-row">
-          <label class="field">Matter ID <input id="matterRecordId" list="matterOptions" autocomplete="off" /></label>
+          <label class="field">Matter ID <input id="matterRecordId" list="matterOptions" maxlength="200" autocomplete="off" /></label>
           <button class="btn" id="loadMatterRecord">Load</button>
         </div>
 
@@ -692,7 +692,7 @@
       <div class="card">
         <h3>Quick access — saved to a matter</h3>
         <div class="field-row">
-          <label class="field">Matter ID <input id="researchMatterId" list="matterOptions" autocomplete="off" placeholder="matter to save to" /></label>
+          <label class="field">Matter ID <input id="researchMatterId" list="matterOptions" maxlength="200" autocomplete="off" placeholder="matter to save to" /></label>
           <button class="btn" id="loadResearchMatter">Load matter</button>
         </div>
         <ul id="researchSavedList" class="list"></ul>
@@ -899,7 +899,7 @@
       <div class="card">
         <h3>Log hours</h3>
         <div class="field-row">
-          <label class="field">Matter ID <input id="billingMatterId" list="matterOptions" autocomplete="off" placeholder="matter to log against" /></label>
+          <label class="field">Matter ID <input id="billingMatterId" list="matterOptions" maxlength="200" autocomplete="off" placeholder="matter to log against" /></label>
           <label class="field">Date <input id="billingDate" type="date" /></label>
           <label class="field">Hours <input id="billingHoursValue" type="number" step="0.1" min="0.1" max="24" /></label>
           <label class="field grow">Description <input id="billingDescription" maxlength="2000" /></label>
@@ -930,7 +930,7 @@
 
       <div class="card">
         <div class="field-row">
-          <label class="field">Matter ID <input id="trustMatterId" list="matterOptions" autocomplete="off" /></label>
+          <label class="field">Matter ID <input id="trustMatterId" list="matterOptions" maxlength="200" autocomplete="off" /></label>
           <button class="btn" id="loadTrustLedger">Load ledger</button>
           <div class="field"><div class="k">Balance</div><div id="trustBalance" class="n">—</div></div>
         </div>
@@ -976,7 +976,7 @@
       <p class="subtitle">Bill clients and record what comes in. A paralegal can prepare a draft; <strong>sending and voiding are attorney-only</strong>, and a sent invoice's lines are locked — correct it by voiding and reissuing, never by editing what the client already has. Applying money the client already holds in trust writes a matching entry to the trust ledger, so the two can never disagree.</p>
       <div class="card">
         <div class="field-row">
-          <label class="field">Matter ID <input id="invoiceMatterId" list="matterOptions" autocomplete="off" /></label>
+          <label class="field">Matter ID <input id="invoiceMatterId" list="matterOptions" maxlength="200" autocomplete="off" /></label>
           <button class="btn" id="loadInvoices">Load invoices</button>
           <button class="btn primary" id="newInvoice">New draft</button>
           <div class="field"><div class="k">Payments</div><div id="processorInfo" class="meta-tight">—</div></div>
@@ -1229,7 +1229,7 @@
       <p class="subtitle">Attorney-only, append-only and privilege-sensitive: every access grant and denial, escalation, work-product transition, matter-record edit, document upload or deletion, account change, and money movement — who did it, when, and for record edits, exactly what changed. There is no code path that edits or removes an entry, and the hash chain below makes that checkable rather than something you have to take on trust.</p>
       <div class="card">
         <div class="field-row">
-          <label class="field">Matter ID <input id="auditMatterId" list="matterOptions" autocomplete="off" placeholder="all matters" /></label>
+          <label class="field">Matter ID <input id="auditMatterId" list="matterOptions" maxlength="200" autocomplete="off" placeholder="all matters" /></label>
           <label class="field">Person <select id="auditActorId"></select></label>
           <label class="field">Action contains <input id="auditAction" placeholder="e.g. document, invoice" /></label>
           <label class="field">From <input id="auditFrom" type="date" /></label>

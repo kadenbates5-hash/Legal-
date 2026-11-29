@@ -1,3 +1,4 @@
+import { assertMatterId } from "./matter-id.js";
 import { AccessDeniedError, type Actor } from "./types.js";
 import type { AuditLog } from "./audit.js";
 
@@ -58,6 +59,7 @@ export class AccessControl {
 
   /** A paralegal agent instance is provisioned for exactly one matter at a time. */
   assignParalegal(actorId: string, matterId: string, options?: { highSensitivityGranted?: boolean }): void {
+    assertMatterId(matterId);
     this.#paralegalAssignments.set(actorId, {
       actorId,
       matterId,
@@ -77,6 +79,7 @@ export class AccessControl {
 
   /** Grants a client account visibility into one matter. Additive — granting a second matter doesn't revoke the first. */
   grantClientAccess(actorId: string, matterId: string): void {
+    assertMatterId(matterId);
     const set = this.#clientAssignments.get(actorId) ?? new Set<string>();
     set.add(matterId);
     this.#clientAssignments.set(actorId, set);
@@ -91,9 +94,15 @@ export class AccessControl {
     return [...(this.#clientAssignments.get(actorId) ?? [])];
   }
 
-  /** Throws AccessDeniedError on any violation; never returns a partial/degraded result. */
+  /**
+   * Throws AccessDeniedError on any violation; never returns a partial/degraded result.
+   * A malformed matter ID (`core/matter-id.ts`) is refused first, as a
+   * `MatterIdError`, so a pasted paragraph or a 200,000-character ID never
+   * reaches the audit log, which keeps everything it's given forever.
+   */
   authorize(request: AccessRequest): void {
     const { actor, matterId, category } = request;
+    assertMatterId(matterId);
     const denial = this.#checkDenial(actor, matterId, category);
 
     this.#auditLog.append({
@@ -208,8 +217,13 @@ export class AccessControl {
     for (const assignment of snapshot) {
       accessControl.#paralegalAssignments.set(assignment.actorId, { ...assignment });
     }
+    // Loaded as saved, not through grantClientAccess(): a grant written
+    // before matter IDs were checked must still load rather than stop the
+    // server at boot.
     for (const grant of clientSnapshot) {
-      accessControl.grantClientAccess(grant.actorId, grant.matterId);
+      const set = accessControl.#clientAssignments.get(grant.actorId) ?? new Set<string>();
+      set.add(grant.matterId);
+      accessControl.#clientAssignments.set(grant.actorId, set);
     }
     return accessControl;
   }

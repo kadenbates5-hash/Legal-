@@ -1,3 +1,4 @@
+import { assertMatterId } from "./matter-id.js";
 import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { isCalendarDate } from "./calendar-date.js";
 
@@ -202,8 +203,11 @@ export class InvoiceStore {
   #nextId = 1;
 
   createDraft(params: { matterId: string; issuedBy: string; dueDate?: string; note?: string }): Invoice {
-    const matterId = params.matterId.trim();
-    if (!matterId) throw new InvoicingError("matterId is required");
+    // Kept as sent, not trimmed: access was checked on the ID as sent, so
+    // trimming here filed the invoice under a different matter
+    // (core/matter-id.ts).
+    assertMatterId(params.matterId);
+    const matterId = params.matterId;
     // Both are printed on the client's bill. A due date was stored as sent,
     // so "garbage" or "2026-13-45" went on the invoice, and the overdue
     // and aging reports compared it as a string and counted days from it.

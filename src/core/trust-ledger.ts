@@ -1,3 +1,4 @@
+import { assertMatterId } from "./matter-id.js";
 import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 
 /**
@@ -125,8 +126,12 @@ export class TrustLedger {
    * future integration — that can bypass it.
    */
   record(params: RecordEntryParams): TrustEntry {
-    const matterId = params.matterId.trim();
-    if (!matterId) throw new TrustAccountingError("matterId is required", "invalid");
+    // Kept as sent, not trimmed: the service checked access on the ID as
+    // sent, so trimming here recorded money on a matter the caller might
+    // not be able to reach ("m1 " authorized, "m1" written —
+    // core/matter-id.ts).
+    assertMatterId(params.matterId);
+    const matterId = params.matterId;
     // Only a deposit adds to a balance, so before this check any other
     // string — "teleport", "Disbursement", "reversal" — was recorded as
     // money leaving the account, and none of them was on the list the

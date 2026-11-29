@@ -3387,6 +3387,45 @@ Hardening that applies to every route, independent of any one panel.
   stored percent-encoded before the fix is still reachable under that
   id. Found in a review pass; `test/request-parsing-server.test.ts` pins
   it.
+- **A matter ID is a matter ID** (`core/matter-id.ts`). A matter comes
+  into being the first time its ID is used, and nothing checked what
+  the ID was. Probed against a running server, every route that takes
+  one stored a pasted 1,200-character paragraph as a matter (with a
+  draft, an invoice and a reference under it), a blank `"   "`, IDs
+  with a line break or a tab, and a 200,000-character ID on an
+  appointment. That last one also went into its access entry in the
+  audit log, which is hash-chained and can't be shortened. A matter ID
+  is now 1 to 200 characters on one line, with no control characters.
+  The rule is checked in `AccessControl.authorize()` *before* the
+  access entry is written, since every matter-scoped route goes
+  through it. It's also checked in the write paths that don't:
+  matter records, deadlines, appointments, invoices, trust entries,
+  paralegal assignments and client grants. Anything else is a 400
+  naming the problem ("A matter ID can be at most 200 characters (this
+  one is 1,200)…"). Saved grants load as they are. The CSV import
+  already held matter numbers to 80 characters with no control
+  characters.
+  - *Spaces were the dangerous part, and aren't refused.* The matter
+    record, invoices and the trust ledger trimmed the ID, and nothing
+    else did. So one trailing space split a matter: its record under
+    one ID, its drafts under another. Worse, the trust ledger checked
+    access on the ID as sent and wrote the entry under the trimmed one.
+    A paralegal assigned to `m1 ` (the Accounts panel sent that box
+    untrimmed) could record money on `m1`, a matter they can't reach.
+    No store trims now, so the ID access is checked on is the ID the
+    record is written under. Every matter box in the dashboard trims
+    before sending (five didn't: Drafting, Signatures, booking,
+    Deadlines and the assignment box) and carries `maxlength="200"`.
+    A space is still accepted from the API, because a phone keyboard
+    adds one after a word and records made that way must stay openable.
+  - A record saved before the rule with an ID over 200 characters or
+    with a control character in it isn't reachable through a checked
+    path. Listings that check access per row (receivables, appointments,
+    Search) leave it out, and opening it is a 400 that names the
+    problem. The dashboard's own boxes could only have made one from a
+    paste. Run again on the new code, the probe got a 400 for
+    every route and the state file held no odd ID.
+    `test/matter-id.test.ts` pins it, over HTTP too.
 - **A JSON body must be an object.** Every route reads named fields off
   it, so `null` came back as "Cannot read properties of null" and `[]`
   was read as an empty record (an untitled matter). `readJsonBody()`

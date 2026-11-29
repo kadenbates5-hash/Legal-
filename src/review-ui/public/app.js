@@ -334,6 +334,9 @@ function showError(message) {
 }
 
 const TOAST_DEFAULT_MS = 4000;
+// The server's limit on a matter ID (core/matter-id.ts); the matter boxes
+// in index.html carry it as maxlength too.
+const MAX_MATTER_ID_LENGTH = 200;
 
 /**
  * Success/info/error feedback for actions that used to be silent — the
@@ -1693,7 +1696,7 @@ async function checkDeadline() {
     return;
   }
   try {
-    const matterId = document.getElementById("deadlineMatterId").value;
+    const matterId = document.getElementById("deadlineMatterId").value.trim();
     const type = document.getElementById("deadlineType").value;
     const status = await api(`/api/deadlines?matterId=${encodeURIComponent(matterId)}&type=${encodeURIComponent(type)}`);
     const el = document.getElementById("deadlineStatus");
@@ -1804,14 +1807,14 @@ async function bookAppointment() {
     await api("/api/appointments", {
       method: "POST",
       body: JSON.stringify({
-        matterId: document.getElementById("apptMatterId").value,
+        matterId: document.getElementById("apptMatterId").value.trim(),
         startTime: new Date(startTimeLocal).toISOString(),
         practiceAreaId: document.getElementById("apptPracticeArea").value,
         ...(document.getElementById("apptAttorneyId").value ? { attorneyId: document.getElementById("apptAttorneyId").value } : {}),
         allowOutsideBusinessHours: document.getElementById("apptOverrideHours").checked,
       }),
     });
-    document.getElementById("scheduleListMatterId").value = document.getElementById("apptMatterId").value;
+    document.getElementById("scheduleListMatterId").value = document.getElementById("apptMatterId").value.trim();
     await loadAppointments();
     await loadDueReminders();
     showToast("Appointment booked.", "success");
@@ -2329,7 +2332,7 @@ document.getElementById("downloadTranscript").addEventListener("click", download
 
 /* ===== Drafting ===== */
 function draftingMatterId() {
-  return document.getElementById("draftingMatterId").value;
+  return document.getElementById("draftingMatterId").value.trim();
 }
 
 /**
@@ -2967,7 +2970,7 @@ document.getElementById("navCases").addEventListener("click", loadCases);
    (`sign.html?token=...`) this panel hands back right after "Send for
    signature", since no SMTP transport may be configured to email it. */
 function signaturesMatterId() {
-  return document.getElementById("signaturesMatterId").value;
+  return document.getElementById("signaturesMatterId").value.trim();
 }
 
 // The matter's uploaded PDFs and released drafts, cached client-side so
@@ -3795,6 +3798,7 @@ async function loadAccounts() {
         const matterInput = document.createElement("input");
         matterInput.placeholder = "matter id";
         matterInput.className = "matter-input";
+        matterInput.maxLength = MAX_MATTER_ID_LENGTH;
         matterInput.value = acct.matterAssignment ? acct.matterAssignment.matterId : "";
         // Sent with every assignment, so pressing Assign again can't
         // quietly take the tier away (or hand it out).
@@ -3809,10 +3813,10 @@ async function loadAccounts() {
           try {
             await api(`/api/accounts/${acct.id}/assign-matter`, {
               method: "POST",
-              body: JSON.stringify({ matterId: matterInput.value, highSensitivityGranted: tierBox.checked }),
+              body: JSON.stringify({ matterId: matterInput.value.trim(), highSensitivityGranted: tierBox.checked }),
             });
             await loadAccounts();
-            showToast(`${acct.username} assigned to ${matterInput.value}.`, "success");
+            showToast(`${acct.username} assigned to ${matterInput.value.trim()}.`, "success");
           } catch (err) {
             showError(err.message);
           }
@@ -3865,6 +3869,7 @@ async function loadAccounts() {
         const matterInput = document.createElement("input");
         matterInput.placeholder = "matter id";
         matterInput.className = "matter-input";
+        matterInput.maxLength = MAX_MATTER_ID_LENGTH;
         matterInput.setAttribute("list", "matterOptions");
         const grantBtn = mkButton("Grant access", async () => {
           showError("");

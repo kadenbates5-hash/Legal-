@@ -1,3 +1,4 @@
+import { MatterIdError } from "../core/matter-id.js";
 import { TextTooLongError } from "../core/text-limits.js";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -397,6 +398,8 @@ function errorStatus(err: unknown): number {
   if (err instanceof RequestBodyTooLargeError) return 413;
   // Too much text for one box (core/text-limits.ts): malformed input, whichever service refused it.
   if (err instanceof TextTooLongError) return 400;
+  // A matter ID that can't be one (core/matter-id.ts): empty, too long, or with a line break in it.
+  if (err instanceof MatterIdError) return 400;
   if (err instanceof TooManyAttemptsError) return 429;
   if (err instanceof AuthError) {
     // The error says what kind it is. Only a real sign-in failure is a

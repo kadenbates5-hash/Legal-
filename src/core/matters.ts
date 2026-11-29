@@ -1,3 +1,4 @@
+import { assertMatterId } from "./matter-id.js";
 import { assertListLength, assertTextLength, LIST_LIMITS, TEXT_LIMITS } from "./text-limits.js";
 import { isCalendarDate } from "./calendar-date.js";
 
@@ -245,8 +246,12 @@ export class MatterStore {
      */
     historical: { openedAt?: string; closedAt?: string } = {},
   ): Matter {
-    const id = matterId.trim();
-    if (!id) throw new Error("matterId is required");
+    // Kept as sent, not trimmed: this store used to trim the ID while
+    // every other store kept it as sent, so one ID with a trailing space
+    // put a matter's record and its drafts under two different IDs
+    // (core/matter-id.ts).
+    assertMatterId(matterId);
+    const id = matterId;
     const now = new Date().toISOString();
     const existing = this.#byId.get(id);
     let inputStatus: MatterStatus | undefined;
