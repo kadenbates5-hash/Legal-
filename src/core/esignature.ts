@@ -1,5 +1,8 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { bearerTokenDigest, looksLikeBearerToken, sameDigest } from "./token-hash.js";
+import { PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG } from "./protective-order.js";
+import type { DocumentStore } from "./document-store.js";
+import type { WorkProductStore } from "./work-product-store.js";
 
 /**
  * Electronic signature envelopes — getting an already-attorney-approved
@@ -315,4 +318,43 @@ export class ESignatureStore {
     store.#nextSignerId = maxSigner + 1;
     return store;
   }
+}
+
+/**
+ * What has happened to a request's source since it was sent.
+ *
+ * A file can be marked protective-order or high-sensitivity at any time,
+ * and the send-time check (`ESignatureService.send()`) only stops a
+ * request being made from a file that is *already* marked. A request
+ * already out kept going. The outside signer's link still served the
+ * document and still took a signature, and anyone who could open the
+ * matter could list the request (its title is usually the file's name)
+ * and, once signed, download the whole document. A file is often marked
+ * only once someone reads the production letter, after it has been sent.
+ *
+ * So this is read *live*, from the source as it is now, rather than kept
+ * on the envelope: marking the file holds every pending request made from
+ * it, and an attorney removing the mark (attorney-only, with a reason)
+ * lets them go on, with nothing to keep in step. A source that's gone (a
+ * deleted file) reads as unmarked, since there's nothing left to ask; the
+ * envelope's own frozen copy is what the signer sees either way.
+ */
+export interface EnvelopeSourceMarks {
+  highSensitivity: boolean;
+  protectiveOrder: boolean;
+}
+
+export function envelopeSourceMarks(
+  envelope: Pick<SignatureEnvelope, "matterId" | "sourceKind" | "sourceId">,
+  sources: { documents: Pick<DocumentStore, "get">; workProducts: Pick<WorkProductStore, "get"> },
+): EnvelopeSourceMarks {
+  if (envelope.sourceKind === "document") {
+    const doc = sources.documents.get(envelope.sourceId);
+    if (!doc || doc.matterId !== envelope.matterId) return { highSensitivity: false, protectiveOrder: false };
+    return { highSensitivity: doc.highSensitivity === true, protectiveOrder: doc.protectiveOrder === true };
+  }
+  const wp = sources.workProducts.get(envelope.sourceId);
+  if (!wp || wp.matterId !== envelope.matterId) return { highSensitivity: false, protectiveOrder: false };
+  // A released draft has no open flags, so the second test is a fail-safe.
+  return { highSensitivity: wp.highSensitivity, protectiveOrder: wp.flags.has(PROTECTIVE_ORDER_NO_DISTRIBUTION_FLAG) };
 }

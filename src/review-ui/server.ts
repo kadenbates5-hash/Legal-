@@ -394,6 +394,22 @@ function appointmentInstant(value: unknown, field: string): Date {
   return instant;
 }
 
+/**
+ * A mark just put on a file or draft holds every request for signature
+ * still out from it (see `envelopeSourceMarks`). The response says how
+ * many, so whoever marked it knows an attorney has some to void.
+ */
+function withHeldSignatureRequests<T extends object>(
+  result: T,
+  esignature: ESignatureService | undefined,
+  matterId: string,
+  sourceKind: "document" | "work_product",
+  sourceId: string,
+): T & { signatureRequestsOnHold?: number } {
+  const held = esignature?.pendingFromSource(matterId, sourceKind, sourceId) ?? 0;
+  return held > 0 ? { ...result, signatureRequestsOnHold: held } : result;
+}
+
 function errorStatus(err: unknown): number {
   if (err instanceof RequestBodyTooLargeError) return 413;
   // Too much text for one box (core/text-limits.ts): malformed input, whichever service refused it.
@@ -1487,7 +1503,7 @@ async function handleRequest(
         sendJson(res, 404, { error: "drafting is not configured on this server" });
         return;
       }
-      await handleDraftingRequest(drafting, req, res, actor, url, onMutated);
+      await handleDraftingRequest(drafting, req, res, actor, url, onMutated, esignature);
       return;
     }
 
@@ -1496,7 +1512,7 @@ async function handleRequest(
         sendJson(res, 404, { error: "case documents are not configured on this server" });
         return;
       }
-      await handleDocumentsRequest(documents, req, res, actor, url, onMutated);
+      await handleDocumentsRequest(documents, req, res, actor, url, onMutated, esignature);
       return;
     }
 
@@ -2151,6 +2167,7 @@ async function handleDraftingRequest(
   actor: Actor,
   url: URL,
   onMutated?: () => void,
+  esignature?: ESignatureService,
 ): Promise<void> {
   const segments = pathSegments(url, /^\/api\/drafting\/?/);
 
@@ -2239,7 +2256,7 @@ async function handleDraftingRequest(
     } else if (segments[4] === "submit") {
       result = drafting.submitForReview(actor, matterId, workProductId);
     } else if (segments[4] === "mark-high-sensitivity") {
-      result = drafting.markHighSensitivity(actor, matterId, workProductId);
+      result = withHeldSignatureRequests(drafting.markHighSensitivity(actor, matterId, workProductId), esignature, matterId, "work_product", workProductId);
     } else {
       sendJson(res, 404, { error: "not found" });
       return;
@@ -2259,6 +2276,7 @@ async function handleDocumentsRequest(
   actor: Actor,
   url: URL,
   onMutated?: () => void,
+  esignature?: ESignatureService,
 ): Promise<void> {
   const segments = pathSegments(url, /^\/api\/documents\/?/);
 
@@ -2324,7 +2342,7 @@ async function handleDocumentsRequest(
     if (typeof body["marked"] !== "boolean") throw new Error("say whether the file is marked: marked must be true or false");
     const note = typeof body["note"] === "string" ? body["note"] : undefined;
     const result = documents.setProtectiveOrder(actor, matterId, id, body["marked"], note);
-    sendJson(res, 200, result);
+    sendJson(res, 200, body["marked"] ? withHeldSignatureRequests(result, esignature, matterId, "document", id) : result);
     onMutated?.();
     return;
   }
@@ -2334,7 +2352,7 @@ async function handleDocumentsRequest(
     if (typeof body["marked"] !== "boolean") throw new Error("say whether the file is marked: marked must be true or false");
     const reason = typeof body["reason"] === "string" ? body["reason"] : undefined;
     const result = documents.setHighSensitivity(actor, matterId, id, body["marked"], reason);
-    sendJson(res, 200, result);
+    sendJson(res, 200, body["marked"] ? withHeldSignatureRequests(result, esignature, matterId, "document", id) : result);
     onMutated?.();
     return;
   }

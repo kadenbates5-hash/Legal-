@@ -3,7 +3,14 @@ import { AccessDeniedError, type Actor } from "../core/types.js";
 import { restrictedMaterialMessage } from "../core/high-sensitivity.js";
 import type { AccessControl } from "../core/access-control.js";
 import type { AuditLog } from "../core/audit.js";
-import { ESignatureStore, EsignatureError, type SignatureEnvelope, type Signer } from "../core/esignature.js";
+import {
+  ESignatureStore,
+  EsignatureError,
+  envelopeSourceMarks,
+  type EnvelopeSourceMarks,
+  type SignatureEnvelope,
+  type Signer,
+} from "../core/esignature.js";
 import type { DocumentStore } from "../core/document-store.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
 import { assertSafeEmailAddress, type EmailSender } from "../integrations/email-sender.js";
@@ -14,6 +21,22 @@ const MAX_NAME_LENGTH = 200;
 
 /** How much of a signer's reason for declining is kept. */
 const MAX_DECLINE_REASON_LENGTH = 2000;
+
+/**
+ * What the signer sees for a request on hold. It never says why: the
+ * signer is outside the firm, and "protective order" or "restricted" would
+ * itself say something about the file.
+ */
+export const SIGNATURE_ON_HOLD_MESSAGE =
+  "This signature request is on hold, so it can't be opened or signed right now. The firm that sent it will be in touch; contact them if you have questions.";
+
+/** Why a pending request is held, for staff (see `envelopeSourceMarks`). */
+export type HoldReason = "protective_order" | "high_sensitivity";
+
+function holdReasons(envelope: SignatureEnvelope, marks: EnvelopeSourceMarks): HoldReason[] {
+  if (envelope.status !== "sent") return [];
+  return [...(marks.protectiveOrder ? ["protective_order" as const] : []), ...(marks.highSensitivity ? ["high_sensitivity" as const] : [])];
+}
 
 /**
  * The paralegal/attorney-facing surface backing a "Signatures" panel —
@@ -72,6 +95,12 @@ export interface EnvelopeSummary {
   completedAt?: string;
   voidReason?: string;
   signers: SignerView[];
+  /**
+   * Present while the request is pending and its file (or draft) has been
+   * marked since it was sent: the signer's link won't open or sign it until
+   * an attorney voids the request or removes the mark.
+   */
+  onHold?: HoldReason[];
 }
 
 function summarizeSigner(s: Signer): SignerView {
@@ -86,7 +115,8 @@ function summarizeSigner(s: Signer): SignerView {
   };
 }
 
-function summarize(e: SignatureEnvelope): EnvelopeSummary {
+function summarize(e: SignatureEnvelope, marks: EnvelopeSourceMarks): EnvelopeSummary {
+  const onHold = holdReasons(e, marks);
   return {
     id: e.id,
     matterId: e.matterId,
@@ -99,6 +129,7 @@ function summarize(e: SignatureEnvelope): EnvelopeSummary {
     ...(e.completedAt ? { completedAt: e.completedAt } : {}),
     ...(e.voidReason ? { voidReason: e.voidReason } : {}),
     signers: e.signers.map(summarizeSigner),
+    ...(onHold.length > 0 ? { onHold } : {}),
   };
 }
 
@@ -107,6 +138,8 @@ export interface SignerSigningStatus {
   signerName: string;
   signerStatus: Signer["status"];
   envelopeStatus: SignatureEnvelope["status"];
+  /** The request is on hold (see `SIGNATURE_ON_HOLD_MESSAGE`); the title is withheld too. */
+  onHold?: true;
 }
 
 export class ESignatureService {
@@ -208,19 +241,39 @@ export class ESignatureService {
         .map((s) => s.email)
         .join(",")}`,
     });
-    return { envelope: summarize(envelope), signingUrls, emailed };
+    return { envelope: this.#summarize(envelope), signingUrls, emailed };
   }
 
   get(actor: Actor, matterId: string, id: string): EnvelopeSummary {
     requireSigningRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-    return summarize(this.#requireOnMatter(matterId, id));
+    const envelope = this.#requireOnMatter(matterId, id);
+    this.#authorizeTier(actor, envelope);
+    return this.#summarize(envelope);
   }
 
+  /**
+   * A request made from a file or draft now in the high-sensitivity tier
+   * is left out for anyone outside it, like the file itself: its title is
+   * usually the file's name.
+   */
   listByMatter(actor: Actor, matterId: string): EnvelopeSummary[] {
     requireSigningRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-    return this.#store.listByMatter(matterId).map(summarize);
+    const seesTier = this.#accessControl.permits(actor, matterId, "high_sensitivity");
+    return this.#store
+      .listByMatter(matterId)
+      .filter((e) => seesTier || !this.#marks(e).highSensitivity)
+      .map((e) => this.#summarize(e));
+  }
+
+  /**
+   * How many requests still out for signature were made from this file or
+   * draft — the ones a mark just put on hold. For the marking routes to
+   * say so; reads only.
+   */
+  pendingFromSource(matterId: string, sourceKind: SignatureEnvelope["sourceKind"], sourceId: string): number {
+    return this.#store.listByMatter(matterId).filter((e) => e.status === "sent" && e.sourceKind === sourceKind && e.sourceId === sourceId).length;
   }
 
   /** Attorney-only, same reasoning as voiding an invoice: a paralegal can prepare and send a request, but withdrawing one already out for signature is supervisory. */
@@ -234,13 +287,16 @@ export class ESignatureService {
     assertTextLength(reason, "a reason for voiding", TEXT_LIMITS.reason);
     const updated = this.#store.void(id, actor.id, reason.trim());
     this.#auditLog.append({ actor, matterId, action: "esignature_voided", detail: `envelope=${id} reason=${reason.trim()}` });
-    return summarize(updated);
+    return this.#summarize(updated);
   }
 
   async downloadFinal(actor: Actor, matterId: string, id: string): Promise<{ filename: string; data: Buffer }> {
     requireSigningRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
     const envelope = this.#requireOnMatter(matterId, id);
+    // The signed copy is the whole document: the tier applies to it as it
+    // does to the file it was made from.
+    this.#authorizeTier(actor, envelope);
     if (envelope.status !== "completed") {
       throw new EsignatureError(`envelope '${id}' is not yet fully signed`);
     }
@@ -260,6 +316,15 @@ export class ESignatureService {
   getForSigner(token: string): SignerSigningStatus {
     const found = this.#store.findSignerByToken(token);
     if (!found) throw new EsignatureError("this signing link is invalid, expired, or has already been used");
+    if (this.#isHeld(found.envelope)) {
+      return {
+        title: "Signature request",
+        signerName: found.signer.name,
+        signerStatus: found.signer.status,
+        envelopeStatus: found.envelope.status,
+        onHold: true,
+      };
+    }
     return {
       title: found.envelope.title,
       signerName: found.signer.name,
@@ -271,6 +336,7 @@ export class ESignatureService {
   getDocumentForSigner(token: string): Buffer {
     const found = this.#store.findSignerByToken(token);
     if (!found) throw new EsignatureError("this signing link is invalid, expired, or has already been used");
+    this.#refuseIfHeld(found, "open the document");
     return Buffer.from(found.envelope.pdfContent, "base64");
   }
 
@@ -282,6 +348,7 @@ export class ESignatureService {
     if (signatureText.length > MAX_NAME_LENGTH) {
       throw new EsignatureError(`type your name to sign — at most ${MAX_NAME_LENGTH} characters`);
     }
+    this.#refuseIfHeld(found, "sign");
 
     const updated = this.#store.recordSignature(found.envelope.id, found.signer.id, {
       signatureText,
@@ -346,6 +413,43 @@ export class ESignatureService {
   }
 
   /* ------------------------------------------------------------------ */
+
+  #marks(envelope: SignatureEnvelope): EnvelopeSourceMarks {
+    return envelopeSourceMarks(envelope, { documents: this.#documents, workProducts: this.#workProducts });
+  }
+
+  #summarize(envelope: SignatureEnvelope): EnvelopeSummary {
+    return summarize(envelope, this.#marks(envelope));
+  }
+
+  #isHeld(envelope: SignatureEnvelope): boolean {
+    return holdReasons(envelope, this.#marks(envelope)).length > 0;
+  }
+
+  /** Asking for one request by id goes through authorize(), so a refusal is on the record. */
+  #authorizeTier(actor: Actor, envelope: SignatureEnvelope): void {
+    if (this.#marks(envelope).highSensitivity) {
+      this.#accessControl.authorize({ actor, matterId: envelope.matterId, category: "high_sensitivity" });
+    }
+  }
+
+  /**
+   * Declining is still allowed while a request is held: it narrows, and
+   * the signer may simply want to say no. Opening and signing aren't.
+   * Each refusal is audited, so "did anyone open it after it was marked?"
+   * has an answer.
+   */
+  #refuseIfHeld(found: { envelope: SignatureEnvelope; signer: Signer }, attempted: string): void {
+    const reasons = holdReasons(found.envelope, this.#marks(found.envelope));
+    if (reasons.length === 0) return;
+    this.#auditLog.append({
+      actor: { id: found.signer.email, role: "anonymous" },
+      matterId: found.envelope.matterId,
+      action: "esignature_on_hold_refused",
+      detail: `envelope=${found.envelope.id} signer=${found.signer.id} tried to ${attempted}; held because the source is marked ${reasons.join(" and ").replace(/_/g, " ")}`,
+    });
+    throw new EsignatureError(SIGNATURE_ON_HOLD_MESSAGE);
+  }
 
   async #resolveSource(
     matterId: string,

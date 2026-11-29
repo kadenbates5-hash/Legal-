@@ -343,9 +343,10 @@ const MAX_MATTER_ID_LENGTH = 200;
  * list re-rendering was the only sign anything happened, easy to miss.
  * Deliberately separate from showError()/#error: that banner is for
  * request-blocking failures the user needs to read before continuing,
- * this is a passing confirmation that clears itself.
+ * this is a passing confirmation that clears itself. A longer message can
+ * ask to stay up longer (`ms`), so it can be read before it goes.
  */
-function showToast(message, kind) {
+function showToast(message, kind, ms) {
   if (!message) return;
   const container = document.getElementById("toasts");
   const toast = document.createElement("div");
@@ -365,7 +366,7 @@ function showToast(message, kind) {
   close.addEventListener("click", dismiss);
   toast.append(msg, close);
   container.append(toast);
-  setTimeout(dismiss, TOAST_DEFAULT_MS);
+  setTimeout(dismiss, ms || TOAST_DEFAULT_MS);
 }
 
 let currentRole = null;
@@ -598,12 +599,13 @@ async function loadUpcomingDeadlines() {
 async function setDocumentHighSensitivity(matterId, doc, marked, reason) {
   showError("");
   try {
-    await api(`/api/documents/matters/${encodeURIComponent(matterId)}/${encodeURIComponent(doc.id)}/high-sensitivity`, {
+    const result = await api(`/api/documents/matters/${encodeURIComponent(matterId)}/${encodeURIComponent(doc.id)}/high-sensitivity`, {
       method: "POST",
       body: JSON.stringify({ marked, reason }),
     });
     await loadCaseDetail(matterId);
-    showToast(marked ? "Restricted to the high-sensitivity tier." : "High-sensitivity mark removed.", "success");
+    const held = heldSignaturesNote(result);
+    showToast(marked ? `Restricted to the high-sensitivity tier.${held}` : "High-sensitivity mark removed.", "success", held ? 9000 : undefined);
   } catch (err) {
     showError(err.message);
   }
@@ -618,13 +620,15 @@ async function setDocumentProtectiveOrder(matterId, doc, marked, note) {
       body: JSON.stringify({ marked, note }),
     });
     await loadCaseDetail(matterId);
+    const held = heldSignaturesNote(result);
     showToast(
       marked
-        ? doc.visibleToClient && !result.visibleToClient
-          ? "Marked as protective-order material, and no longer shared with the client."
-          : "Marked as protective-order material."
+        ? (doc.visibleToClient && !result.visibleToClient
+            ? "Marked as protective-order material, and no longer shared with the client."
+            : "Marked as protective-order material.") + held
         : "Protective-order mark removed.",
       "success",
+      held ? 9000 : undefined,
     );
   } catch (err) {
     showError(err.message);
@@ -2409,20 +2413,21 @@ async function loadDraftDetail(id) {
         mkButton("Mark high sensitivity", async () => {
           if (
             !confirm(
-              "Restrict this draft to the high-sensitivity tier? Only attorneys, and paralegals an attorney has granted that tier, will see it. This can't be undone from the Drafting panel.",
+              "Restrict this draft to the high-sensitivity tier? Only attorneys, and paralegals an attorney has granted that tier, will see it, and any signature request still out from it is put on hold. This can't be undone from the Drafting panel.",
             )
           ) {
             return;
           }
           showError("");
           try {
-            await api(`/api/drafting/matters/${encodeURIComponent(draftingMatterId())}/work-products/${encodeURIComponent(wp.id)}/mark-high-sensitivity`, {
+            const result = await api(`/api/drafting/matters/${encodeURIComponent(draftingMatterId())}/work-products/${encodeURIComponent(wp.id)}/mark-high-sensitivity`, {
               method: "POST",
               body: "{}",
             });
             await loadMatterDrafts();
             await loadDraftDetail(wp.id).catch(() => {});
-            showToast("Draft restricted to the high-sensitivity tier.", "success");
+            const held = heldSignaturesNote(result);
+            showToast(`Draft restricted to the high-sensitivity tier.${held}`, "success", held ? 9000 : undefined);
           } catch (err) {
             showError(err.message);
           }
@@ -2850,7 +2855,7 @@ async function loadCaseDetail(matterId) {
           : null
         : mkButton("Mark protective order", async () => {
             const note = prompt(
-              `Mark '${doc.fileName}' as protective-order material? It won't be shared with the client or sent for signature, and any sharing now is withdrawn.\n\nOptional note — which order, what it allows:`,
+              `Mark '${doc.fileName}' as protective-order material? It won't be shared with the client or sent for signature. Any sharing now is withdrawn, and any signature request still out from it is put on hold.\n\nOptional note — which order, what it allows:`,
               "",
             );
             if (note === null) return;
@@ -2868,7 +2873,7 @@ async function loadCaseDetail(matterId) {
         : mkButton("Mark high sensitivity", async () => {
             if (
               !confirm(
-                `Restrict '${doc.fileName}' to the high-sensitivity tier (cooperating witness / informant material)? Only attorneys, and paralegals an attorney has granted that tier, will see it, and it won't be shared with the client or sent for signature.`,
+                `Restrict '${doc.fileName}' to the high-sensitivity tier (cooperating witness / informant material)? Only attorneys, and paralegals an attorney has granted that tier, will see it, and it won't be shared with the client or sent for signature. Any signature request still out from it is put on hold.`,
               )
             ) {
               return;
@@ -3074,6 +3079,22 @@ document.getElementById("addSigner").addEventListener("click", () => {
 });
 renderSignerRows();
 
+/**
+ * Why a pending request is held: its file or draft was marked after it
+ * was sent, so the signer's link won't open or sign it (the signer isn't
+ * told why). What to do about it is an attorney's call.
+ */
+function signatureHoldExplanation(reasons) {
+  const marks = reasons.map((r) => (r === "high_sensitivity" ? "high sensitivity" : "protective order")).join(" and ");
+  return `On hold: the file was marked ${marks} after this was sent, so the signer's link won't open or sign it. An attorney can void the request, or remove the mark to let it go on.`;
+}
+
+function heldSignaturesNote(result) {
+  const n = result && result.signatureRequestsOnHold;
+  if (!n) return "";
+  return ` ${n === 1 ? "A signature request" : `${n} signature requests`} still out from it ${n === 1 ? "is" : "are"} now on hold; the Signatures panel shows ${n === 1 ? "it" : "them"}.`;
+}
+
 function sigStatusBadgeClass(status) {
   if (status === "completed" || status === "signed") return "approved";
   if (status === "voided" || status === "declined") return "rejected";
@@ -3100,7 +3121,9 @@ async function loadSignatures() {
       li.innerHTML = `
         <strong>${escapeHtml(envelope.title)}</strong>
         <span class="badge ${sigStatusBadgeClass(envelope.status)}">${envelope.status}</span>
+        ${envelope.onHold ? '<span class="badge conflict">on hold</span>' : ""}
         ${envelope.voidReason ? `<div class="meta">Void reason: ${escapeHtml(envelope.voidReason)}</div>` : ""}
+        ${envelope.onHold ? `<div class="meta">${escapeHtml(signatureHoldExplanation(envelope.onHold))}</div>` : ""}
         <div class="mt-xs">${signerRows}</div>
         <div class="actions mt-sm" data-actions></div>
       `;

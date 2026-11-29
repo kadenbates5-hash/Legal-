@@ -8,7 +8,7 @@ import type { SchedulingService } from "../core/scheduling.js";
 import type { InvoiceStore } from "../core/invoicing.js";
 import type { TrustLedger } from "../core/trust-ledger.js";
 import type { ClientMessageStore } from "../core/client-messages.js";
-import type { ESignatureStore } from "../core/esignature.js";
+import { envelopeSourceMarks, type ESignatureStore } from "../core/esignature.js";
 
 /**
  * One matter's history in one place, on the Cases panel: drafts and their
@@ -203,6 +203,9 @@ export class MatterTimelineService {
     }
 
     for (const envelope of this.#signatures?.listByMatter(matterId) ?? []) {
+      // A request made from a file or draft now in the tier carries its
+      // name, so it's left out the same way the file is.
+      if (!seesTier && envelopeSourceMarks(envelope, { documents: this.#documents, workProducts: this.#workProducts }).highSensitivity) continue;
       items.push({ at: envelope.createdAt, kind: "signature", title: `Sent for signature: ${envelope.title}`, detail: undefined, panel: "signatures" });
       if (envelope.completedAt) {
         items.push({ at: envelope.completedAt, kind: "signature", title: `Signed by everyone: ${envelope.title}`, detail: undefined, panel: "signatures" });

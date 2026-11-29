@@ -47,6 +47,12 @@ async function load() {
       showDone("This signature request was withdrawn. Contact the firm if you have questions.");
       return;
     }
+    // The firm has put the request on hold. The document isn't loaded and
+    // nothing can be signed; the server says the same if asked directly.
+    if (body.onHold) {
+      showDone("This signature request is on hold, so it can't be opened or signed right now. The firm that sent it will be in touch; contact them if you have questions.");
+      return;
+    }
 
     tagline.textContent = `${body.signerName}, please review the document below and sign when you're ready.`;
     docTitle.textContent = body.title;

@@ -502,9 +502,14 @@ design.
   pins each path, over HTTP too. Party input is now cut to the fields a
   party has; anything else a request carried used to be stored with it.
 
-Still not covered: client messages, logged time, the rest of a matter
-record (its description and notes), and signature requests sent before
-a file was marked.
+- *Signature requests sent before the mark.* Marking a file or draft
+  holds every request for signature still out from it, and a request
+  made from a high-sensitivity item is left out for anyone outside the
+  tier. See "A request already out when its file is marked is held" under
+  "E-signature".
+
+Still not covered: client messages, logged time, and the rest of a
+matter record (its description and notes).
 
 `src/core/document-store.ts` — `DocumentStore`, a registry of uploaded
 case documents (a contract, exhibit, or scanned form a paralegal names and
@@ -2171,6 +2176,47 @@ to begin with; it must actually be a PDF (`contentType ===
   be stored whole, on the envelope and in the audit log (900 KB, in a
   probe); it's kept to 2,000 characters, marked "(shortened)", and the
   decline itself always goes through.
+
+**A request already out when its file is marked is held.** `send()`
+refuses a file that's already protective-order or high-sensitivity
+material, but a file is often marked only once someone reads the
+production letter, after it went out. A request already out ignored
+the mark. The outside signer's link still served the document and still
+took a signature. Anyone who could open the matter could list the
+request, whose title is usually the file's name, and once it was signed
+could download the whole document, tier or no tier.
+`envelopeSourceMarks()` (`core/esignature.ts`) now reads the source's
+marks *live*, so nothing on the envelope has to be kept in step:
+
+- *The signer.* While the request is pending and its file or draft is
+  marked, the link won't open the document or take a signature (409,
+  `SIGNATURE_ON_HOLD_MESSAGE`). The status the page reads says `onHold`
+  and gives a generic title, so the page shows a hold notice with no
+  document and no form. It never says why: "protective order" or
+  "restricted" would say something about the file to someone outside
+  the firm. Declining still works. Each refused attempt is audited as
+  `esignature_on_hold_refused`, so "did anyone open it after it was
+  marked?" has an answer.
+- *Staff.* A held request carries `onHold` (`protective_order`,
+  `high_sensitivity`), and the Signatures panel shows an "on hold"
+  stamp with what to do: an attorney voids it, or removes the mark
+  (attorney-only, with a reason) to let it go on. Removing the mark is
+  enough, since the hold is read from the file. Marking routes answer
+  with `signatureRequestsOnHold` when they put any on hold, and the
+  toast says so. The confirm boxes for marking a file or draft mention
+  it too.
+- *The tier.* A request made from a high-sensitivity file or draft is
+  left out of the Signatures list and the matter timeline for anyone
+  outside the tier. Asking for it by id, or for its signed copy,
+  goes through `authorize()` for `high_sensitivity`, so the refusal is
+  audited. A completed request isn't held, since there's nothing left to
+  sign, but its signed copy is the whole document and the tier still
+  applies to it.
+- `test/signature-holds.test.ts` pins each path, over HTTP too.
+  Verified live: marking a sent file from the Cases panel put its request
+  on hold, the toast said so, the signer's page showed the notice, and
+  a paralegal outside the tier saw only the protective-order request,
+  at desktop and phone width with no errors.
 
 What this doesn't do: let a client sign through the client portal (the
 signer is deliberately outside that surface entirely, reached only
@@ -4895,8 +4941,9 @@ above). Still open:
   two-factor authentication, and adding/disabling users after the
   one-time boot-time seed are all built (see "Real authentication"
   above)
-- The high-sensitivity tier covers documents, drafts and matter parties
-  (see "The high-sensitivity tier" above). A matter's description,
+- The high-sensitivity tier covers documents, drafts, matter parties
+  and signature requests made from a marked item (see "The
+  high-sensitivity tier" above). A matter's description,
   client messages and logged time can't be placed in it yet
 - A normalized relational schema for the Postgres adapter, if this ever
   needs to scale past what one JSON blob per deployment comfortably
