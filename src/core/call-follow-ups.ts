@@ -24,6 +24,21 @@ import { randomBytes } from "node:crypto";
  */
 export type CallFollowUpReason = "emergency" | "crisis" | "handoff" | "message" | "complete" | "unheard" | "interrupted";
 
+/**
+ * One attempt to page someone about an urgent call (see
+ * `integrations/urgent-call-alerts.ts`): who, how, when, and whether the
+ * carrier took it. A failed page is kept, not dropped, so the Home card
+ * can say nobody was reached.
+ */
+export interface CallFollowUpAlert {
+  readonly at: string;
+  readonly channel: "email" | "sms";
+  readonly to: string;
+  readonly ok: boolean;
+  /** Why it failed, for a failed page. */
+  readonly detail?: string;
+}
+
 export interface CallFollowUp {
   readonly id: string;
   /** The carrier's id for the call (Twilio's CallSid). */
@@ -41,13 +56,15 @@ export interface CallFollowUp {
   readonly answers: readonly { question: string; answer: string }[];
   /** Whether the line tried to put the caller through first, and what happened. */
   readonly transfer: "not_configured" | "not_answered" | "not_attempted";
+  /** Pages sent about this call, if urgent-call alerts are set up. */
+  readonly alerts: CallFollowUpAlert[];
   status: "open" | "done";
   resolvedAt: string | undefined;
   resolvedBy: string | undefined;
   note: string | undefined;
 }
 
-export type CallFollowUpInput = Omit<CallFollowUp, "id" | "receivedAt" | "status" | "resolvedAt" | "resolvedBy" | "note" | "urgent">;
+export type CallFollowUpInput = Omit<CallFollowUp, "id" | "receivedAt" | "status" | "resolvedAt" | "resolvedBy" | "note" | "urgent" | "alerts">;
 
 export const MAX_FOLLOW_UP_NOTE_LENGTH = 1000;
 
@@ -91,6 +108,7 @@ export class CallFollowUpStore {
       urgent: input.reason === "emergency" || input.reason === "crisis",
       triggers: [...input.triggers],
       answers: input.answers.map((a) => ({ ...a })),
+      alerts: [],
       status: "open",
       resolvedAt: undefined,
       resolvedBy: undefined,
@@ -117,6 +135,14 @@ export class CallFollowUpStore {
     });
   }
 
+  /** Records a page sent (or not) about a call. Pages keep arriving after a call is marked done, and are kept then too. */
+  recordAlert(id: string, alert: Omit<CallFollowUpAlert, "at">): CallFollowUp {
+    const item = this.#items.get(id);
+    if (!item) throw new CallFollowUpError(`no call follow-up '${id}'`, "not_found");
+    item.alerts.push({ ...alert, at: this.#now().toISOString() });
+    return item;
+  }
+
   resolve(id: string, actorId: string, note: unknown): CallFollowUp {
     const item = this.#items.get(id);
     if (!item) throw new CallFollowUpError(`no call follow-up '${id}'`, "not_found");
@@ -134,12 +160,25 @@ export class CallFollowUpStore {
   }
 
   toSnapshot(): CallFollowUp[] {
-    return [...this.#items.values()].map((f) => ({ ...f, triggers: [...f.triggers], answers: f.answers.map((a) => ({ ...a })) }));
+    return [...this.#items.values()].map((f) => ({
+      ...f,
+      triggers: [...f.triggers],
+      answers: f.answers.map((a) => ({ ...a })),
+      alerts: f.alerts.map((a) => ({ ...a })),
+    }));
   }
 
   static fromSnapshot(snapshot: CallFollowUp[], params?: { now?: () => Date }): CallFollowUpStore {
     const store = new CallFollowUpStore(params);
-    for (const item of snapshot) store.#items.set(item.id, { ...item, triggers: [...item.triggers], answers: item.answers.map((a) => ({ ...a })) });
+    for (const item of snapshot) {
+      store.#items.set(item.id, {
+        ...item,
+        triggers: [...item.triggers],
+        answers: item.answers.map((a) => ({ ...a })),
+        // Records written before paging existed had none.
+        alerts: (item.alerts ?? []).map((a) => ({ ...a })),
+      });
+    }
     return store;
   }
 }

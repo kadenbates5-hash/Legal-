@@ -53,7 +53,10 @@ import { TimeClockService } from "./time-clock-service.js";
 import { ManualPaymentProcessor } from "../integrations/payment-processor.js";
 import { StripeCheckoutProvider } from "../integrations/stripe-checkout.js";
 import { SimpleWebAuthnProvider } from "../integrations/webauthn-provider.js";
-import { UnconfiguredEmailSender, type EmailSender } from "../integrations/email-sender.js";
+import { UnconfiguredEmailSender, assertSafeEmailAddress, type EmailSender } from "../integrations/email-sender.js";
+import { assertSafePhoneNumber } from "../integrations/sms-sender.js";
+import { TwilioSmsSender } from "../integrations/twilio-sms.js";
+import { UrgentCallAlerter } from "../integrations/urgent-call-alerts.js";
 import { SmtpEmailSender } from "../integrations/smtp-email.js";
 import { PdfLibInvoicePdfRenderer } from "../integrations/invoice-pdf.js";
 import { MultiAnchorTarget, type AuditAnchorTarget } from "../core/audit-anchor.js";
@@ -878,6 +881,60 @@ const TWILIO_TRANSFER_NUMBER = process.env["TWILIO_TRANSFER_NUMBER"]?.trim() || 
 if (TWILIO_TRANSFER_NUMBER !== undefined && !/^\+[1-9]\d{6,14}$/.test(TWILIO_TRANSFER_NUMBER)) {
   throw new Error(`TWILIO_TRANSFER_NUMBER must be a full international number such as +15551234567 (got "${TWILIO_TRANSFER_NUMBER}")`);
 }
+
+/**
+ * Who is paged when the phone line writes down an emergency or crisis
+ * call (`integrations/urgent-call-alerts.ts`): a comma-separated list of
+ * email addresses and/or of numbers to text. Each list needs its
+ * transport, and a list set without one stops the server rather than
+ * leaving a firm believing someone will be paged when nobody can be.
+ */
+function listFromEnv(name: string): string[] {
+  return (process.env[name] ?? "")
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+const URGENT_CALL_ALERT_EMAILS = listFromEnv("URGENT_CALL_ALERT_EMAILS").map((address) => {
+  try {
+    return assertSafeEmailAddress(address);
+  } catch {
+    throw new Error(`URGENT_CALL_ALERT_EMAILS has "${address}", which isn't an email address`);
+  }
+});
+const URGENT_CALL_ALERT_SMS = listFromEnv("URGENT_CALL_ALERT_SMS").map((number) => {
+  try {
+    return assertSafePhoneNumber(number);
+  } catch {
+    throw new Error(`URGENT_CALL_ALERT_SMS has "${number}", which isn't a full international number such as +15551234567`);
+  }
+});
+if (URGENT_CALL_ALERT_EMAILS.length > 0 && !emailSender.canSend) {
+  throw new Error("URGENT_CALL_ALERT_EMAILS needs a mail server to send through: set SMTP_HOST and SMTP_FROM too");
+}
+const TWILIO_SMS_FROM_NUMBER = process.env["TWILIO_SMS_FROM_NUMBER"]?.trim() || undefined;
+if (URGENT_CALL_ALERT_SMS.length > 0 && !(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER)) {
+  throw new Error("URGENT_CALL_ALERT_SMS needs Twilio to text through: set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_SMS_FROM_NUMBER too");
+}
+const urgentCallAlerter =
+  URGENT_CALL_ALERT_EMAILS.length > 0 || URGENT_CALL_ALERT_SMS.length > 0
+    ? new UrgentCallAlerter({
+        store: state.callFollowUps,
+        auditLog: state.auditLog,
+        ...(URGENT_CALL_ALERT_EMAILS.length > 0 ? { email: emailSender, emailTo: URGENT_CALL_ALERT_EMAILS } : {}),
+        ...(URGENT_CALL_ALERT_SMS.length > 0 && TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_SMS_FROM_NUMBER
+          ? {
+              sms: new TwilioSmsSender({ accountSid: TWILIO_ACCOUNT_SID, authToken: TWILIO_AUTH_TOKEN, fromNumber: assertSafePhoneNumber(TWILIO_SMS_FROM_NUMBER) }),
+              smsTo: URGENT_CALL_ALERT_SMS,
+            }
+          : {}),
+        ...(firmConfig?.firmName ? { firmName: firmConfig.firmName } : {}),
+        timeZone: FIRM_TIME_ZONE,
+        ...(PUBLIC_BASE_URL ? { dashboardUrl: PUBLIC_BASE_URL } : {}),
+        // Results land on the call after the webhook has answered; save them.
+        onRecorded: () => persist(),
+      })
+    : undefined;
 const voiceOptions: Pick<ReviewServerOptions, "voiceCalls" | "audioClips" | "twilio" | "callFollowUps"> =
   TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && PUBLIC_BASE_URL
     ? {
@@ -894,6 +951,7 @@ const voiceOptions: Pick<ReviewServerOptions, "voiceCalls" | "audioClips" | "twi
           ...(firmConfig ? { firmConfig } : {}),
           timeZone: FIRM_TIME_ZONE,
           followUps: state.callFollowUps,
+          ...(urgentCallAlerter ? { onFollowUp: (followUp) => void urgentCallAlerter.alert(followUp) } : {}),
           canTransfer: TWILIO_TRANSFER_NUMBER !== undefined,
         }),
         audioClips: new AudioClipStore(),
@@ -904,7 +962,11 @@ const voiceOptions: Pick<ReviewServerOptions, "voiceCalls" | "audioClips" | "twi
           ...(TWILIO_TRANSFER_NUMBER ? { transferNumber: TWILIO_TRANSFER_NUMBER } : {}),
         },
         // Calls to return only exist where there's a phone line to take them.
-        callFollowUps: new CallFollowUpService({ store: state.callFollowUps, auditLog: state.auditLog }),
+        callFollowUps: new CallFollowUpService({
+          store: state.callFollowUps,
+          auditLog: state.auditLog,
+          ...(urgentCallAlerter ? { alerter: urgentCallAlerter } : {}),
+        }),
       }
     : {};
 
@@ -1123,6 +1185,14 @@ server.listen(port, () => {
         ? "Handoffs on a call are put through to TWILIO_TRANSFER_NUMBER; a transfer nobody answers goes on the Calls to return list."
         : "No TWILIO_TRANSFER_NUMBER: callers who need a person are told someone will call back, and go on the Calls to return list.",
     );
+    if (urgentCallAlerter) {
+      const { email, sms } = urgentCallAlerter.summary;
+      console.log(`Urgent calls page ${email} by email and ${sms} by text (URGENT_CALL_ALERT_EMAILS / URGENT_CALL_ALERT_SMS).`);
+    } else {
+      console.log("Urgent calls page nobody: set URGENT_CALL_ALERT_EMAILS and/or URGENT_CALL_ALERT_SMS to be alerted.");
+    }
+  } else if (urgentCallAlerter) {
+    console.warn("URGENT_CALL_ALERT_EMAILS / URGENT_CALL_ALERT_SMS are set, but there's no phone line (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, PUBLIC_BASE_URL), so nothing will page anyone.");
   }
   if (assistant) console.log("Assistant panel active (ANTHROPIC_API_KEY set).");
   console.log(`The firm's days are counted in ${FIRM_TIME_ZONE} (set FIRM_TIME_ZONE to change).`);

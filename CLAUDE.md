@@ -1495,9 +1495,52 @@ as "trouble hearing you… call you back at this number… 911". Both calls
 were saved to the state file, listed on Home for an attorney and a
 receptionist (desktop and phone width), and hidden from a paralegal.
 
-What this doesn't do: page anyone. A call written down waits until
-someone opens Home. An email or text to an on-call attorney for urgent
-calls is the obvious next step, and isn't built yet.
+**Paging about an urgent call** (`integrations/urgent-call-alerts.ts`).
+"Calls to return" waits until someone opens Home. That's fine for a
+routine message but not for a 2am call about an arrest, where the
+caller was told "as soon as possible". So when the line writes down an
+emergency or crisis call, it also pages the people the firm names, at
+that moment. `URGENT_CALL_ALERT_EMAILS` (comma-separated) sends over the
+SMTP set up for invoices. `URGENT_CALL_ALERT_SMS` (comma-separated
+E.164) texts through the Twilio SMS sender the reminders use. A list
+set without its transport (no `SMTP_HOST`/`SMTP_FROM`, or no
+`TWILIO_SMS_FROM_NUMBER`) stops the server at boot. Before, a firm
+could believe someone would be paged when nobody could be.
+
+- *What a page says.* It leaves the firm through a mail or SMS
+  provider, so it carries only what's needed to act: "URGENT call to
+  return: emergency (in custody)", the caller's number (or that it was
+  withheld), when, in the firm's zone, and where in Docket to look.
+  Never the caller's message, intake answers or anything else on the
+  record. `renderUrgentCallAlert()` is pure and tested for exactly that.
+- *It never gets in the call's way.* `VoiceCallSessions` calls
+  `onFollowUp` after the record and its audit entry exist. The page runs
+  after the caller has been answered, in parallel per recipient, and
+  nothing it throws reaches the caller.
+- *Every attempt is kept.* Each page, sent or failed, goes onto the call
+  (`CallFollowUp.alerts`, with the carrier's reason for a failure) and
+  into the audit log (`call_follow_up_alerted`, with counts), and is
+  saved. The Home card shows "paged 2 at 4:30 AM" or "1 page failed —
+  nobody was reached", so whoever reads it knows whether anyone else
+  has. There is no retry. A failed page shows in red instead.
+- *A firm can check it before it matters.* The card says how many
+  people each channel reaches, never who. An attorney can press "Send a
+  test page": a page marked TEST, saying no call was received, audited
+  as `call_alert_test_sent`. Routes: `GET /api/call-follow-ups/alerting`
+  and `POST /api/call-follow-ups/test-alert`, attorney-only.
+- `test/urgent-call-alerts.test.ts` pins the wording, the paging, a
+  failed page, a slow or broken pager not reaching the caller, and the
+  routes. Verified live: a server started with
+  `URGENT_CALL_ALERT_EMAILS` but no SMTP refused to start. With SMTP
+  pointed at a stand-in mail server, "Send a test page" delivered to
+  both addresses through the real SMTP client. The card showed the
+  paging status to a receptionist, without the button, and the paged
+  and failed badges on two urgent calls, at desktop and phone width,
+  with no errors.
+
+What this doesn't do: retry a failed page, escalate to a second person
+when nobody answers, or know who is on call tonight. The lists are
+fixed in configuration, and everyone on them is paged every time.
 
 `createReviewServer`'s signature changed as part of this: it now takes a
 single `ReviewServerOptions` object (`{ scheduling?, intake?, accounts?,
@@ -4638,6 +4681,7 @@ GOOGLE_SERVICE_ACCOUNT_EMAIL=... GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY=... GOOGLE_C
 # SMTP_HOST=... SMTP_FROM=... DOCKET_BASE_URL=http://localhost:3000 DOCKET_SYSTEM_API_KEY=... npm run send:deadline-alerts  # one-shot: email each matter's responsible attorney their own at-risk deadlines (run on a schedule, e.g. daily cron); add DEADLINE_ALERT_RECIPIENT=partners@firm.example as a catch-all for matters with no responsible attorney/email on file
 # TWILIO_ACCOUNT_SID=... TWILIO_AUTH_TOKEN=... PUBLIC_BASE_URL=https://docket.example.com npm run start:review-ui  # enable the telephony integration; also point a Twilio number's voice webhook at $PUBLIC_BASE_URL/api/voice/twilio/incoming in the Twilio console
 # ... TWILIO_TRANSFER_NUMBER=+15551234567 npm run start:review-ui         # optional — put emergencies and other handoffs through to this number; without it callers are told someone will call back, and every such call goes on Home's "Calls to return" (see "Handoffs on a real call")
+# ... URGENT_CALL_ALERT_EMAILS=oncall@firm.example URGENT_CALL_ALERT_SMS=+15551230000 npm run start:review-ui  # optional — page these people the moment the phone line writes down an emergency or crisis call (emails need SMTP_HOST/SMTP_FROM; texts need TWILIO_SMS_FROM_NUMBER); see "Paging about an urgent call"
 # SMTP_HOST=smtp.example.com SMTP_FROM=... PUBLIC_BASE_URL=https://docket.example.com npm run start:review-ui  # enable self-service "forgot password" email links (reuses PUBLIC_BASE_URL and whichever SMTP_* vars are already set for invoices — see "Self-service password reset")
 # (no config needed) "Download calendar (.ics)" on the Deadlines and Scheduling panels — the caller's own deadlines/appointments as a calendar file; see "Calendar file export (.ics)"
 # (no config needed) the Import panel is always on for attorneys — CSV exports from Clio/MyCase/PracticePanther or a spreadsheet; see "Importing from another system (CSV)"
@@ -4699,9 +4743,9 @@ above). Still open:
   number's voice webhook at `/api/voice/twilio/incoming`) — see
   "Telephony integration — Twilio" above for what's code vs. what's a
   one-time console step; the code side is done
-- Paging someone about an urgent call. Calls that need a person are
-  written down on Home's "Calls to return", but nothing emails or texts
-  an on-call attorney (see "Handoffs on a real call")
+- An on-call rota for urgent-call paging. Pages go to fixed lists
+  (`URGENT_CALL_ALERT_EMAILS`/`_SMS`), every time, with no retry or
+  escalation when nobody answers (see "Paging about an urgent call")
 - Voicebox's specific caveats remain (see "Voicebox voice integration"
   above): best-effort `/transcribe` contract, no concurrency/uptime
   guarantees, must run co-located with whatever answers the call

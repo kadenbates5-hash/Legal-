@@ -89,6 +89,7 @@ export class VoiceCallSessions {
   #timeZone: string | undefined;
   #followUps: CallFollowUpStore | undefined;
   #canTransfer: boolean;
+  #onFollowUp: ((followUp: CallFollowUp) => void) | undefined;
   #now: () => number;
 
   constructor(params: {
@@ -105,6 +106,13 @@ export class VoiceCallSessions {
     followUps?: CallFollowUpStore;
     /** Whether the line has a firm number to put a handoff through to (`TWILIO_TRANSFER_NUMBER`). */
     canTransfer?: boolean;
+    /**
+     * Told about each call once it's written down — how an urgent one
+     * pages someone (`integrations/urgent-call-alerts.ts`). Called after
+     * the record and its audit entry exist; whatever it does mustn't hold
+     * up the caller, and nothing it throws reaches them.
+     */
+    onFollowUp?: (followUp: CallFollowUp) => void;
     now?: () => Date;
   }) {
     this.#router = new Router(params.accessControl, params.auditLog);
@@ -117,6 +125,7 @@ export class VoiceCallSessions {
     this.#timeZone = params.timeZone;
     this.#followUps = params.followUps;
     this.#canTransfer = params.canTransfer ?? false;
+    this.#onFollowUp = params.onFollowUp;
     const now = params.now;
     this.#now = now ? () => now().getTime() : () => Date.now();
   }
@@ -300,6 +309,11 @@ export class VoiceCallSessions {
       action: "call_follow_up_recorded",
       detail: `${followUp.id}: ${input.reason}${followUp.urgent ? " (urgent)" : ""}${input.triggers.length ? ` — ${input.triggers.join(", ")}` : ""}; caller number ${followUp.callerNumber ? "on file" : "withheld"}; transfer ${input.transfer.replace(/_/g, " ")}`,
     });
+    try {
+      this.#onFollowUp?.(followUp);
+    } catch {
+      // A page that can't even start must not cost the caller their answer.
+    }
     return followUp;
   }
 

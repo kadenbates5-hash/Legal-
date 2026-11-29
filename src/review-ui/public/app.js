@@ -4556,7 +4556,8 @@ async function loadCallFollowUps() {
     return;
   }
   card.hidden = false;
-  const calls = await tryApi("/api/call-follow-ups");
+  const [calls, paging] = await Promise.all([tryApi("/api/call-follow-ups"), tryApi("/api/call-follow-ups/alerting")]);
+  renderCallPaging(paging);
   list.innerHTML = "";
   if (!calls) {
     list.appendChild(listRow('<span class="meta-tight">Couldn\'t load calls to return just now.</span>'));
@@ -4567,6 +4568,66 @@ async function loadCallFollowUps() {
     return;
   }
   for (const call of calls) list.appendChild(callFollowUpRow(call));
+}
+
+/** Who an urgent call pages, in counts — the server never says who. */
+function renderCallPaging(paging) {
+  const status = document.getElementById("callPagingStatus");
+  const test = document.getElementById("testCallPage");
+  if (!status || !test) return;
+  if (!paging) {
+    status.textContent = "";
+    test.hidden = true;
+    return;
+  }
+  if (!paging.configured) {
+    status.textContent =
+      "Urgent calls don't page anyone yet, so they wait here until someone looks. Whoever runs Docket can set URGENT_CALL_ALERT_EMAILS and/or URGENT_CALL_ALERT_SMS.";
+    test.hidden = true;
+    return;
+  }
+  const ways = [];
+  if (paging.email) ways.push(`${paging.email} by email`);
+  if (paging.sms) ways.push(`${paging.sms} by text`);
+  status.textContent = `An urgent call pages ${ways.join(" and ")} the moment it comes in.`;
+  // Sending one messages colleagues' phones, so it's the attorney's call.
+  test.hidden = currentRole !== "attorney";
+}
+
+document.getElementById("testCallPage")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  showError("");
+  btn.disabled = true;
+  try {
+    const result = await api("/api/call-follow-ups/test-alert", { method: "POST", body: "{}" });
+    if (result.failed === 0) showToast(`Test page sent to ${result.sent}.`);
+    else {
+      const why = result.results.filter((r) => !r.ok).map((r) => `${r.channel}: ${r.detail || "failed"}`).join("; ");
+      showError(`Test page: ${result.sent} sent, ${result.failed} failed — ${why}`);
+    }
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/** What became of the pages about one call, in a line. */
+function callAlertsLine(call) {
+  if (!call.alerts || call.alerts.length === 0) return "";
+  const ok = call.alerts.filter((a) => a.ok);
+  const failed = call.alerts.filter((a) => !a.ok);
+  const at = new Date(call.alerts[0].at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const parts = [];
+  if (ok.length) parts.push(`<span class="badge approved">paged ${ok.length} at ${escapeHtml(at)}</span>`);
+  if (failed.length) {
+    parts.push(
+      `<span class="badge rejected">${failed.length} page${failed.length === 1 ? "" : "s"} failed</span>`,
+    );
+  }
+  return `<div class="meta-tight">${parts.join(" ")}${
+    failed.length && !ok.length ? " — nobody was reached, so this call is waiting on whoever reads this" : ""
+  }</div>`;
 }
 
 function callFollowUpRow(call) {
@@ -4585,6 +4646,7 @@ function callFollowUpRow(call) {
      ${call.urgent ? '<span class="badge rejected">urgent</span>' : ""}
      ${number}
      <div class="meta-tight">${escapeHtml(when)} · ${escapeHtml(call.summary)}${call.triggers.length ? ` · ${escapeHtml(call.triggers.join(", ").replace(/_/g, " "))}` : ""}${transfer ? ` · ${escapeHtml(transfer)}` : ""}</div>
+     ${callAlertsLine(call)}
      ${call.message ? `<blockquote class="call-message">${escapeHtml(call.message)}</blockquote>` : ""}
      ${answers}`,
   );

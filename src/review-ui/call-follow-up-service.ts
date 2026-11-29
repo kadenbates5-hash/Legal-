@@ -1,6 +1,7 @@
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AuditLog } from "../core/audit.js";
 import type { CallFollowUp, CallFollowUpStore } from "../core/call-follow-ups.js";
+import type { UrgentCallAlerter } from "../integrations/urgent-call-alerts.js";
 
 /**
  * Backs the Home panel's "Calls to return" card: calls on the real phone
@@ -27,10 +28,29 @@ function requireCallStaff(actor: Actor): void {
 export class CallFollowUpService {
   #store: CallFollowUpStore;
   #auditLog: AuditLog;
+  #alerter: UrgentCallAlerter | undefined;
 
-  constructor(params: { store: CallFollowUpStore; auditLog: AuditLog }) {
+  constructor(params: { store: CallFollowUpStore; auditLog: AuditLog; alerter?: UrgentCallAlerter }) {
     this.#store = params.store;
     this.#auditLog = params.auditLog;
+    this.#alerter = params.alerter;
+  }
+
+  /** Whether urgent calls page anyone, and how many people each way reaches — never who. */
+  alerting(actor: Actor): { configured: boolean; email: number; sms: number } {
+    requireCallStaff(actor);
+    return this.#alerter ? { configured: this.#alerter.configured, ...this.#alerter.summary } : { configured: false, email: 0, sms: 0 };
+  }
+
+  /**
+   * Sends a test page to everyone who'd be paged. Attorney-only: it
+   * messages colleagues' phones, and choosing to do that is a
+   * supervisory call. Audited by the alerter.
+   */
+  async testAlert(actor: Actor): Promise<{ sent: number; failed: number; results: { channel: string; ok: boolean; detail?: string }[] }> {
+    if (actor.role !== "attorney") throw new AccessDeniedError(`sending a test page is attorney-only (got role '${actor.role}')`);
+    if (!this.#alerter?.configured) throw new Error("urgent-call alerts aren't set up on this server");
+    return this.#alerter.test(actor);
   }
 
   list(actor: Actor, status: unknown): CallFollowUp[] {

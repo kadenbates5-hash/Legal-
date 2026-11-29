@@ -1569,6 +1569,15 @@ async function handleRequest(
         sendJson(res, 200, callFollowUps.list(actor, url.searchParams.get("status") ?? undefined));
         return;
       }
+      if (url.pathname === "/api/call-follow-ups/alerting" && req.method === "GET") {
+        sendJson(res, 200, callFollowUps.alerting(actor));
+        return;
+      }
+      if (url.pathname === "/api/call-follow-ups/test-alert" && req.method === "POST") {
+        sendJson(res, 200, await callFollowUps.testAlert(actor));
+        onMutated?.();
+        return;
+      }
       const segments = pathSegments(url, /^\/api\/call-follow-ups\/?/);
       if (segments.length === 2 && segments[1] === "resolve" && req.method === "POST") {
         const body = await readJsonBody(req);
