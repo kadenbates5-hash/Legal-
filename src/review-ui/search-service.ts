@@ -188,11 +188,15 @@ export class SearchService {
       // A high-sensitivity party isn't searched, or shown, for someone
       // outside the tier: finding the matter by the informant's name would
       // say who the informant is as plainly as listing them.
+      const inTier = matter.parties.some((p) => p.highSensitivity) || matter.restrictedNotes ? seesTier(matter.matterId) : false;
       const parties = matter.parties
-        .filter((p) => !p.highSensitivity || seesTier(matter.matterId))
+        .filter((p) => !p.highSensitivity || inTier)
         .map((p) => p.name)
         .join(", ");
-      const body = [matter.description ?? "", parties].join(" ");
+      // The restricted notes are searched only for someone in the tier, and
+      // never shown in a snippet: the hit says the matter matched, and the
+      // record itself is where they're read.
+      const body = [matter.description ?? "", parties, inTier ? matter.restrictedNotes ?? "" : ""].join(" ");
       const score =
         scoreText(matter.title, phrase, words, 4) +
         scoreText(matter.matterId, phrase, words, 3) +

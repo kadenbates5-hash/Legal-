@@ -3148,6 +3148,8 @@ async function handleMattersRequest(
       ...(typeof body["caseNumber"] === "string" ? { caseNumber: body["caseNumber"] } : {}),
       ...(typeof body["opposingCounsel"] === "string" ? { opposingCounsel: body["opposingCounsel"] } : {}),
       ...(typeof body["clientCitizenship"] === "string" ? { clientCitizenship: body["clientCitizenship"] as ClientCitizenship } : {}),
+      // Absent keeps the notes; "" clears them (core/matters.ts).
+      ...(typeof body["restrictedNotes"] === "string" ? { restrictedNotes: body["restrictedNotes"] } : {}),
       ...(keyDates ? { keyDates } : {}),
       ...(parties ? { parties } : {}),
     });

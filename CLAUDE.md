@@ -508,8 +508,30 @@ design.
   tier. See "A request already out when its file is marked is held" under
   "E-signature".
 
-Still not covered: client messages, logged time, and the rest of a
-matter record (its description and notes).
+- *Restricted notes on the matter record.* The description is read and
+  searched by everyone on the matter, so cooperation details (who is
+  cooperating, when they proffered, how they're reached) had nowhere to
+  go. `Matter.restrictedNotes` is a second notes box in the tier, under
+  the description on the Conflicts panel's matter form.
+  `withoutRestrictedMaterial()` (which replaced `withoutRestrictedParties`)
+  leaves it off the record, with the restricted parties, for anyone
+  outside the tier, from `MattersService.get`/`list`. Search matches it
+  only for someone in the tier and never puts it in a snippet. The
+  client-file export leaves it off (`restrictedNotesWithheld`). The
+  Assistant has no tool that reads a matter record. The audit diff
+  records `restrictedNotes` as "(restricted, N characters, a 1b2c3d4e
+  fingerprint)", never the text, because the log is permanent and gets
+  exported. Editing is attorney-only like the rest of the record. Like
+  the description, it's kept when a save leaves it out, so a client that
+  doesn't know the field can't wipe it, and only `""` clears it.
+  `test/high-sensitivity-notes.test.ts` pins each path, over HTTP too.
+  Verified live: an attorney saved notes from the form and they came back
+  on reload, at desktop and phone width. A paralegal on the matter without
+  the tier got an empty box and no search hit. Once granted the tier, they
+  read the notes and found the matter, with the notes in no result. The
+  state file held the notes only on the record.
+
+Still not covered: client messages and logged time.
 
 `src/core/document-store.ts` — `DocumentStore`, a registry of uploaded
 case documents (a contract, exhibit, or scanned form a paralegal names and
@@ -5024,10 +5046,10 @@ above). Still open:
   two-factor authentication, and adding/disabling users after the
   one-time boot-time seed are all built (see "Real authentication"
   above)
-- The high-sensitivity tier covers documents, drafts, matter parties
-  and signature requests made from a marked item (see "The
-  high-sensitivity tier" above). A matter's description,
-  client messages and logged time can't be placed in it yet
+- The high-sensitivity tier covers documents, drafts, matter parties,
+  a matter's restricted notes and signature requests made from a marked
+  item (see "The high-sensitivity tier" above). Client messages and
+  logged time can't be placed in it yet
 - A normalized relational schema for the Postgres adapter, if this ever
   needs to scale past what one JSON blob per deployment comfortably
   handles (see "Persistence" above) — a bigger redesign, deliberately not

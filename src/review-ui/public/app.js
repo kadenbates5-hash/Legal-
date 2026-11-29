@@ -5690,6 +5690,8 @@ async function loadMatterRecord() {
     document.getElementById("matterOpposingCounsel").value = matter.opposingCounsel || "";
     document.getElementById("matterClientCitizenship").value = matter.clientCitizenship || "unknown";
     document.getElementById("matterDescription").value = matter.description || "";
+    // Absent for anyone outside the high-sensitivity tier on this matter.
+    document.getElementById("matterRestrictedNotes").value = matter.restrictedNotes || "";
     currentKeyDates = (matter.keyDates || []).map((d) => ({ ...d }));
     renderKeyDatesList();
     partiesToTextareas(matter);
@@ -5705,6 +5707,7 @@ async function loadMatterRecord() {
       document.getElementById("matterOpposingCounsel").value = "";
       document.getElementById("matterClientCitizenship").value = "unknown";
       document.getElementById("matterDescription").value = "";
+      document.getElementById("matterRestrictedNotes").value = "";
       document.getElementById("matterClients").value = "";
       document.getElementById("matterAdverse").value = "";
       document.getElementById("matterRelated").value = "";
@@ -5745,6 +5748,9 @@ async function saveMatterRecord() {
         opposingCounsel: document.getElementById("matterOpposingCounsel").value.trim(),
         clientCitizenship: document.getElementById("matterClientCitizenship").value,
         description: document.getElementById("matterDescription").value.trim(),
+        // Saving is attorney-only, and every attorney is in the tier, so the
+        // box always held the real notes; an empty box clears them.
+        restrictedNotes: document.getElementById("matterRestrictedNotes").value.trim(),
         keyDates: currentKeyDates,
         parties,
       }),

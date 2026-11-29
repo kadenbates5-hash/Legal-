@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { assertListLength, assertTextLength, LIST_LIMITS, TEXT_LIMITS } from "../core/text-limits.js";
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import { todayIn } from "../core/calendar-date.js";
@@ -8,7 +9,7 @@ import {
   checkedRetentionYears,
   billingEmailFor,
   clientPhoneFor as clientPhoneForMatter,
-  withoutRestrictedParties,
+  withoutRestrictedMaterial,
   type Matter,
   type MatterInput,
   type MatterStore,
@@ -107,6 +108,12 @@ function flattenMatter(matter: Matter): Record<string, unknown> {
     adverseParties: named("adverse"),
     relatedParties: named("related"),
     highSensitivityParties: restricted,
+    // The notes themselves stay out of the audit log, which is permanent,
+    // exported as CSV and read in investigations: the entry says they
+    // changed, and how long they are, never what they say.
+    restrictedNotes: matter.restrictedNotes
+      ? `(restricted, ${matter.restrictedNotes.length.toLocaleString("en-US")} characters, ${createHash("sha256").update(matter.restrictedNotes).digest("hex").slice(0, 8)})`
+      : undefined,
   };
 }
 
@@ -170,12 +177,13 @@ export class MattersService {
   }
 
   /**
-   * The record without its high-sensitivity parties, for someone outside
-   * that tier on this matter. Left out, not marked as withheld: "one party
-   * hidden" is itself the disclosure the tier exists to prevent.
+   * The record without its high-sensitivity parties and restricted notes,
+   * for someone outside that tier on this matter. Left out, not marked as
+   * withheld: "one party hidden" is itself the disclosure the tier exists
+   * to prevent.
    */
   #asSeenBy(actor: Actor, matter: Matter): Matter {
-    return this.#accessControl.permits(actor, matter.matterId, "high_sensitivity") ? matter : withoutRestrictedParties(matter);
+    return this.#accessControl.permits(actor, matter.matterId, "high_sensitivity") ? matter : withoutRestrictedMaterial(matter);
   }
 
   /**
@@ -261,6 +269,7 @@ export class MattersService {
         "adverseParties",
         "relatedParties",
         "highSensitivityParties",
+        "restrictedNotes",
       ],
     );
     this.#auditLog.append({

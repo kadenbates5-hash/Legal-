@@ -72,10 +72,16 @@ export interface MatterParty {
  */
 export type MatterPartyInput = Omit<MatterParty, "highSensitivity"> & { highSensitivity?: boolean };
 
-/** A matter's parties as someone outside the high-sensitivity tier sees them: without the restricted ones. */
-export function withoutRestrictedParties(matter: Matter): Matter {
-  if (!matter.parties.some((p) => p.highSensitivity)) return matter;
-  return { ...matter, parties: matter.parties.filter((p) => !p.highSensitivity) };
+/**
+ * A matter as someone outside the high-sensitivity tier sees it: without
+ * the restricted parties and without the restricted notes. Left out, not
+ * marked as withheld, since "one party hidden" is itself the disclosure.
+ */
+export function withoutRestrictedMaterial(matter: Matter): Matter {
+  const restrictedParties = matter.parties.some((p) => p.highSensitivity);
+  if (!restrictedParties && matter.restrictedNotes === undefined) return matter;
+  const { restrictedNotes: _withheld, ...rest } = matter;
+  return { ...rest, parties: matter.parties.filter((p) => !p.highSensitivity) };
 }
 
 /**
@@ -181,6 +187,16 @@ export interface Matter {
    * record.
    */
   clientCitizenship: ClientCitizenship | undefined;
+  /**
+   * Notes in the high-sensitivity tier (core/high-sensitivity.ts): who is
+   * cooperating, what the proffer covered, how the informant is reached.
+   * The description is read by everyone on the matter and searched by
+   * them, so this is where that goes instead. Only attorneys, and a
+   * paralegal granted the tier on this matter, ever get it; everyone else
+   * gets the record without it (`withoutRestrictedMaterial`), and it never
+   * leaves the firm in the client-file export.
+   */
+  restrictedNotes?: string;
   updatedAt: string;
 }
 
@@ -201,6 +217,13 @@ export interface MatterInput {
   retentionUntil?: string;
   closingNote?: string;
   clientCitizenship?: ClientCitizenship;
+  /** Absent keeps what the record has; an empty string clears it. */
+  restrictedNotes?: string;
+}
+
+function restrictedNotesFor(asked: string | undefined, before: string | undefined): { restrictedNotes?: string } {
+  const notes = asked === undefined ? before : asked.trim();
+  return notes ? { restrictedNotes: notes } : {};
 }
 
 const MATTER_STATUSES: readonly string[] = ["prospective", "open", "closed"];
@@ -268,6 +291,10 @@ export class MatterStore {
     assertTextLength(input.caseNumber, "the court case number", TEXT_LIMITS.reference);
     assertTextLength(input.opposingCounsel, "opposing counsel", TEXT_LIMITS.reason);
     assertTextLength(input.closingNote, "a closing note", TEXT_LIMITS.note);
+    assertTextLength(input.restrictedNotes, "a matter's restricted notes", TEXT_LIMITS.memo);
+    if (input.restrictedNotes !== undefined && typeof input.restrictedNotes !== "string") {
+      throw new Error("restrictedNotes must be text");
+    }
     assertListLength(input.parties, "a matter's party list", LIST_LIMITS.parties);
     assertListLength(input.keyDates, "a matter's key dates", LIST_LIMITS.keyDates);
     for (const p of input.parties ?? []) {
@@ -341,6 +368,9 @@ export class MatterStore {
       retentionUntil: status === "closed" ? input.retentionUntil ?? existing?.retentionUntil : undefined,
       closingNote: status === "closed" ? input.closingNote ?? existing?.closingNote : undefined,
       clientCitizenship: input.clientCitizenship ?? existing?.clientCitizenship,
+      // Kept when an edit doesn't mention it, so a save from anything that
+      // doesn't know the field can't wipe it; only "" clears it.
+      ...restrictedNotesFor(input.restrictedNotes, existing?.restrictedNotes),
       updatedAt: now,
     };
     this.#byId.set(id, record);
