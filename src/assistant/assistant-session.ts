@@ -3,6 +3,7 @@ import type { Actor } from "../core/types.js";
 import type { AuditLog } from "../core/audit.js";
 import type { ClaudeClient, ClaudeContentBlock, ClaudeMessage } from "../integrations/anthropic.js";
 import type { AssistantTool } from "./tools.js";
+import { countWithheld } from "./restricted-material.js";
 
 /** A tool-calling loop that never terminates would be a real-money bug against a metered API — this is the circuit breaker. */
 const MAX_TOOL_ITERATIONS = 8;
@@ -14,6 +15,7 @@ Hard limits, not suggestions:
 - You cannot confirm a deadline. Deadline confirmation exists specifically to require a second, independent, non-agent source; you calling a tool would defeat that purpose entirely.
 - You cannot create, disable, or modify any account.
 - A case-law search result is not a verified citation, and a drafted research summary is not verified legal analysis — say so when it's relevant, and never present either as ready to send to a client or file with a court.
+- Some items come back with a \`withheld\` note instead of their text: high-sensitivity (cooperating witness / informant) material, and drafts still flagged protective-order no-distribution. That material is never sent to you. Say it exists and that the user can open it in Docket; don't guess at what it says, and don't ask the user to paste it here.
 - If something you're asked to do isn't covered by your tools, say so plainly instead of improvising around the restriction.`;
 
 /**
@@ -54,6 +56,20 @@ function exampleTime(timeZone: string, now: Date, offset: string): string {
   return `${day}T10:00:00${offset}`;
 }
 
+/**
+ * A second message sent while the first is still being answered. Two turns
+ * running at once would interleave in one history — a tool request
+ * followed by the other turn's message instead of its result — and the
+ * provider refuses every request on a history like that, so the
+ * conversation would be dead from then on. Refused instead (a 409).
+ */
+export class AssistantBusyError extends Error {
+  constructor() {
+    super("the assistant is still answering your last message — wait for its reply, then send this one");
+    this.name = "AssistantBusyError";
+  }
+}
+
 export class AssistantSession {
   #client: ClaudeClient;
   #tools: AssistantTool[];
@@ -62,6 +78,7 @@ export class AssistantSession {
   #systemPrompt: string;
   #context: (() => string) | undefined;
   #messages: ClaudeMessage[] = [];
+  #busy = false;
 
   constructor(params: {
     client: ClaudeClient;
@@ -80,9 +97,56 @@ export class AssistantSession {
     this.#context = params.context;
   }
 
-  async sendMessage(text: string): Promise<string> {
-    this.#messages.push({ role: "user", content: text });
+  /** Whether a turn is being answered right now. */
+  get busy(): boolean {
+    return this.#busy;
+  }
 
+  async sendMessage(text: string): Promise<string> {
+    if (this.#busy) throw new AssistantBusyError();
+    this.#busy = true;
+    const undo = this.#appendUserText(text);
+    let toolsRan = false;
+    try {
+      return await this.#runTurn(() => {
+        toolsRan = true;
+      });
+    } catch (err) {
+      // Nothing happened yet (the first request failed): take the message
+      // back, so it can simply be sent again. Once a tool has run, its
+      // effects are real — a draft exists — so the history keeps them,
+      // ending on the tool results, and the next message joins that turn.
+      if (!toolsRan) undo();
+      throw err;
+    } finally {
+      this.#busy = false;
+    }
+  }
+
+  /**
+   * Adds the user's words as the next user turn. The history must
+   * alternate, so after a turn that failed partway (ending on tool
+   * results) the words join that same user turn rather than starting a
+   * second one in a row. Returns how to take them back out.
+   */
+  #appendUserText(text: string): () => void {
+    const last = this.#messages[this.#messages.length - 1];
+    if (last && last.role === "user") {
+      const before = last.content;
+      const blocks: ClaudeContentBlock[] = typeof before === "string" ? [{ type: "text", text: before }] : [...before];
+      last.content = [...blocks, { type: "text", text }];
+      return () => {
+        last.content = before;
+      };
+    }
+    this.#messages.push({ role: "user", content: text });
+    const pushed = this.#messages.length;
+    return () => {
+      if (this.#messages.length === pushed) this.#messages.pop();
+    };
+  }
+
+  async #runTurn(onToolsRan: () => void): Promise<string> {
     for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration++) {
       const context = this.#context?.();
       const response = await this.#client.createMessage({
@@ -101,6 +165,7 @@ export class AssistantSession {
       }
 
       const toolResults: ClaudeContentBlock[] = [];
+      onToolsRan();
       for (const toolUse of toolUses) {
         toolResults.push(await this.#runTool(toolUse));
       }
@@ -118,11 +183,14 @@ export class AssistantSession {
     try {
       const result = await tool.execute(this.#actor, toolUse.input);
       const matterId = typeof toolUse.input["matterId"] === "string" ? toolUse.input["matterId"] : undefined;
+      // Recorded so "did any restricted material go to the AI provider?"
+      // has an answer in the log: what was held back, every time.
+      const withheld = countWithheld(result);
       this.#auditLog.append({
         actor: this.#actor,
         matterId,
         action: "assistant_tool_call",
-        detail: `${toolUse.name}(${JSON.stringify(toolUse.input)})`,
+        detail: `${toolUse.name}(${JSON.stringify(toolUse.input)})${withheld > 0 ? ` — ${withheld} restricted item${withheld === 1 ? "" : "s"} withheld from the model` : ""}`,
       });
       return { type: "tool_result", tool_use_id: toolUse.id, content: JSON.stringify(result) };
     } catch (err) {

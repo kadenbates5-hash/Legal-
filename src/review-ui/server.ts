@@ -25,6 +25,7 @@ import type { CasesService } from "./cases-service.js";
 import type { AuditService } from "./audit-service.js";
 import type { ResearchService } from "./research-service.js";
 import type { AssistantService } from "./assistant-service.js";
+import { AssistantBusyError } from "../assistant/assistant-session.js";
 import type { SpeechService } from "./speech-service.js";
 import type { StaffService } from "./staff-service.js";
 import type { MessagingService } from "./messaging-service.js";
@@ -413,6 +414,7 @@ function errorStatus(err: unknown): number {
   if (err instanceof MatterClosingError) return 409;
   if (err instanceof ProtectiveOrderError) return 409;
   if (err instanceof HighSensitivityError) return 409;
+  if (err instanceof AssistantBusyError) return 409;
   if (err instanceof PayrollError) return 400;
   if (err instanceof TimeClockError) {
     // The error says which it is; "already clocked in" / "already posted"

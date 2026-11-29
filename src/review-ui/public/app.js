@@ -3628,6 +3628,10 @@ document.getElementById("navBilling").addEventListener("click", () => {
 
 /* ===== Assistant ===== */
 let assistantSessionId = null;
+// True while a message is being answered. The input stays enabled (you can
+// type ahead), so Enter has to respect this as well as the button does —
+// a second message sent mid-answer is refused by the server.
+let assistantAnswering = false;
 
 function appendAssistantBubble(kind, text) {
   const log = document.getElementById("assistantLog");
@@ -3642,6 +3646,11 @@ async function startAssistant() {
   showError("");
   try {
     document.getElementById("assistantLog").innerHTML = "";
+    // A new conversation replaces the old one; let the server drop it
+    // rather than hold its history until it times out.
+    const previous = assistantSessionId;
+    assistantSessionId = null;
+    if (previous) api(`/api/assistant/${encodeURIComponent(previous)}/end`, { method: "POST", body: "{}" }).catch(() => {});
     const { sessionId } = await api("/api/assistant/start", { method: "POST", body: "{}" });
     assistantSessionId = sessionId;
     appendAssistantBubble("system", "New conversation started.");
@@ -3656,14 +3665,15 @@ async function startAssistant() {
 async function sendAssistantMessage() {
   const input = document.getElementById("assistantText");
   const text = input.value.trim();
-  if (!text || !assistantSessionId) return;
+  if (!text || !assistantSessionId || assistantAnswering) return;
   appendAssistantBubble("caller", text);
   input.value = "";
   showError("");
   const sendBtn = document.getElementById("assistantSend");
   sendBtn.disabled = true;
+  assistantAnswering = true;
   try {
-    const { reply } = await api(`/api/assistant/${assistantSessionId}/message`, {
+    const { reply } = await api(`/api/assistant/${encodeURIComponent(assistantSessionId)}/message`, {
       method: "POST",
       body: JSON.stringify({ text }),
     });
@@ -3671,6 +3681,7 @@ async function sendAssistantMessage() {
   } catch (err) {
     showError(err.message);
   } finally {
+    assistantAnswering = false;
     sendBtn.disabled = false;
     input.focus();
   }

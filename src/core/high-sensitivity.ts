@@ -22,8 +22,9 @@
  * same "don't say what's hidden" reasoning as Search. Asking for one by id
  * is refused, and the refusal is in the audit log. A marked item also
  * never leaves the firm by any route Docket has: it can't be shared to
- * the client portal or sent for signature, and the client-file export
- * leaves its contents out.
+ * the client portal or sent for signature, the client-file export
+ * leaves its contents out, and the Assistant describes it to its AI
+ * provider without quoting it (`assistant/restricted-material.ts`).
  *
  * Marking only narrows who can see something, so anyone who can reach
  * the matter may do it. Removing the mark widens it, so that is

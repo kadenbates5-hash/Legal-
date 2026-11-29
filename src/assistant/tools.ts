@@ -8,6 +8,7 @@ import type { SchedulingService, AppointmentType } from "../core/scheduling.js";
 import type { DeadlineType } from "../core/deadline.js";
 import type { ClaudeToolDefinition } from "../integrations/anthropic.js";
 import { parseZonedInstant, zonedInstantProblem } from "../core/instant.js";
+import { caseForModel, documentForModel, draftForModel } from "./restricted-material.js";
 
 /**
  * The assistant's entire capability surface is this list of tools — every
@@ -29,6 +30,12 @@ import { parseZonedInstant, zonedInstantProblem } from "../core/instant.js";
  * exact guarantees those subsystems exist to enforce. The assistant can
  * draft, revise, submit for review, research, and schedule; it can never
  * be the second, independent signature on its own work.
+ *
+ * Every result goes to the AI provider as the next request, so results
+ * that can carry a draft or a file name pass through
+ * `restricted-material.ts` first: high-sensitivity material and drafts
+ * still flagged protective-order no-distribution are described, never
+ * quoted.
  */
 export interface AssistantTool {
   definition: ClaudeToolDefinition;
@@ -79,7 +86,7 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
         description: "Get full detail for one matter: its drafted work product and uploaded documents.",
         input_schema: { type: "object", properties: { matterId: { type: "string" } }, required: ["matterId"] },
       },
-      execute: async (actor, input) => deps.cases.getCase(actor, str(input, "matterId")),
+      execute: async (actor, input) => caseForModel(deps.cases.getCase(actor, str(input, "matterId"))),
     },
     {
       definition: {
@@ -87,7 +94,7 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
         description: "List uploaded documents (contracts, exhibits, scanned forms) for a matter. Does not include drafted work product.",
         input_schema: { type: "object", properties: { matterId: { type: "string" } }, required: ["matterId"] },
       },
-      execute: async (actor, input) => deps.documents.listMatterDocuments(actor, str(input, "matterId")),
+      execute: async (actor, input) => deps.documents.listMatterDocuments(actor, str(input, "matterId")).map(documentForModel),
     },
     {
       definition: {
@@ -135,19 +142,20 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
         description: "List drafted work product (letters, motions, discovery requests, research summaries, billing narratives) on a matter.",
         input_schema: { type: "object", properties: { matterId: { type: "string" } }, required: ["matterId"] },
       },
-      execute: async (actor, input) => deps.drafting.listMatterWorkProduct(actor, str(input, "matterId")),
+      execute: async (actor, input) => deps.drafting.listMatterWorkProduct(actor, str(input, "matterId")).map(draftForModel),
     },
     {
       definition: {
         name: "get_draft",
-        description: "Get the full content and status of one drafted work product.",
+        description:
+          "Get the full content and status of one drafted work product. High-sensitivity drafts, and drafts still flagged protective-order no-distribution, come back without their text (see `withheld`).",
         input_schema: {
           type: "object",
           properties: { matterId: { type: "string" }, workProductId: { type: "string" } },
           required: ["matterId", "workProductId"],
         },
       },
-      execute: async (actor, input) => deps.drafting.get(actor, str(input, "matterId"), str(input, "workProductId")),
+      execute: async (actor, input) => draftForModel(deps.drafting.get(actor, str(input, "matterId"), str(input, "workProductId"))),
     },
     {
       definition: {
@@ -180,7 +188,7 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
         },
       },
       execute: async (actor, input) =>
-        deps.drafting.draftFromTemplate(actor, str(input, "matterId"), {
+        draftForModel(deps.drafting.draftFromTemplate(actor, str(input, "matterId"), {
           templateId: str(input, "templateId"),
           content: str(input, "content"),
           ...(typeof input["deadlineDate"] === "string" && input["deadlineDate"] ? { deadlineDate: input["deadlineDate"] } : {}),
@@ -192,7 +200,7 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
           // from the model.
           ...(input["protectiveOrderMaterial"] === true ? { context: { isProtectiveOrderMaterial: true } } : {}),
           ...(input["highSensitivity"] === true ? { highSensitivity: true } : {}),
-        }),
+        })),
     },
     {
       definition: {
@@ -209,10 +217,12 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
         },
       },
       execute: async (actor, input) =>
-        deps.drafting.draftResearchSummary(actor, str(input, "matterId"), {
-          content: str(input, "content"),
-          citations: Array.isArray(input["citations"]) ? (input["citations"] as string[]) : [],
-        }),
+        draftForModel(
+          deps.drafting.draftResearchSummary(actor, str(input, "matterId"), {
+            content: str(input, "content"),
+            citations: Array.isArray(input["citations"]) ? input["citations"].filter((c): c is string => typeof c === "string") : [],
+          }),
+        ),
     },
     {
       definition: {
@@ -224,7 +234,8 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
           required: ["matterId", "content"],
         },
       },
-      execute: async (actor, input) => deps.drafting.draftBillingNarrative(actor, str(input, "matterId"), { content: str(input, "content") }),
+      execute: async (actor, input) =>
+        draftForModel(deps.drafting.draftBillingNarrative(actor, str(input, "matterId"), { content: str(input, "content") })),
     },
     {
       definition: {
@@ -237,7 +248,7 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
         },
       },
       execute: async (actor, input) =>
-        deps.drafting.reviseDraft(actor, str(input, "matterId"), str(input, "workProductId"), str(input, "content")),
+        draftForModel(deps.drafting.reviseDraft(actor, str(input, "matterId"), str(input, "workProductId"), str(input, "content"))),
     },
     {
       definition: {
@@ -249,7 +260,8 @@ export function createAssistantTools(deps: AssistantToolDependencies): Assistant
           required: ["matterId", "workProductId"],
         },
       },
-      execute: async (actor, input) => deps.drafting.submitForReview(actor, str(input, "matterId"), str(input, "workProductId")),
+      execute: async (actor, input) =>
+        draftForModel(deps.drafting.submitForReview(actor, str(input, "matterId"), str(input, "workProductId"))),
     },
     {
       definition: {

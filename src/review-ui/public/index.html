@@ -684,7 +684,7 @@
 
     <!-- ===== Assistant (paralegal/attorney) ===== -->
     <section class="panel" id="panel-assistant">
-      <p class="subtitle">An internal AI assistant that can search case law, draft and revise work product, manage research, and handle scheduling — scoped to exactly what your own login can already do. It can never approve, release, or reject work product, confirm a deadline, or touch account management; those stay human-only actions.</p>
+      <p class="subtitle">An internal AI assistant that can search case law, draft and revise work product, manage research, and handle scheduling — scoped to exactly what your own login can already do. It can never approve, release, or reject work product, confirm a deadline, or touch account management; those stay human-only actions. What you type, and what its tools read, go to the AI provider. High-sensitivity material and drafts still flagged protective-order no-distribution never do, so don't paste them here.</p>
       <div class="card">
         <div class="field-row">
           <button class="btn primary" id="startAssistant">Start new conversation</button>
@@ -692,7 +692,7 @@
         <div class="chat-window">
           <div class="chat-log" id="assistantLog" role="log" aria-live="polite" aria-label="Assistant conversation"></div>
           <div class="chat-input">
-            <input id="assistantText" type="text" placeholder="Ask the assistant to search, draft, schedule…" disabled />
+            <input id="assistantText" type="text" maxlength="20000" placeholder="Ask the assistant to search, draft, schedule…" aria-label="Message to the assistant" disabled />
             <button class="btn primary" id="assistantSend" disabled>Send</button>
           </div>
         </div>

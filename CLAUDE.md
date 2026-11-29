@@ -447,7 +447,9 @@ design.
 - *Where it can't go.* It can't be shared with the client portal
   (marking withdraws sharing) or sent for signature, even once a draft
   is released. The client-file export leaves out its contents
-  (`withheldForHighSensitivity`).
+  (`withheldForHighSensitivity`). Nor is it sent to the Assistant's AI
+  provider, even for someone who may read it: see "Restricted material
+  never goes to the provider" under "AI Assistant".
 - *Marking.* Anyone who can reach the matter can mark an item. Marking
   only narrows access, even if it puts the file out of the marker's own
   reach. They can do it at upload or drafting (a checkbox), with "Mark
@@ -1548,6 +1550,55 @@ acting for, and it can never be the human checkpoint itself.**
   correct — verified against a fake Claude server, which asked for
   "2026-11-30T10:00", got the error, retried with `-05:00` and booked
   15:00Z, 10am in New York. `test/zoned-times.test.ts` pins it.
+- **Restricted material never goes to the provider.** Every tool result
+  is sent to Anthropic with the next request, so it leaves the firm, and
+  results used to carry everything the person could see. An attorney
+  asking "what's on this matter?" sent the informant's debrief and the
+  name on the proffer file, and a draft written from discovery under a
+  protective order went to a vendor the order doesn't cover.
+  `assistant/restricted-material.ts` now sits between the tools and the
+  model:
+  - *What's held back.* A high-sensitivity draft's text and review
+    history (whose notes quote it), and a high-sensitivity file's name
+    and note — "Proffer — J. Ruiz.pdf" is often the most dangerous line
+    in the file. A draft still carrying the protective-order
+    no-distribution flag loses its text and history too. Once an
+    attorney clears that flag the assistant reads it like any other,
+    the same rule as the client-file export. No tool returns a file's
+    contents at all.
+  - *What the model gets instead.* The item's id, kind, status, flags
+    and a `withheld` note saying why. The system prompt tells it to say
+    the item exists and can be opened in Docket, not to guess at it, and
+    not to ask for it to be pasted. The panel's note says the same to
+    the person typing.
+  - *On the record.* Each `assistant_tool_call` audit entry ends "— N
+    restricted items withheld from the model" when anything was, so
+    "did informant material go to the provider?" has an answer.
+  - This narrows what leaves the building, never who may see what:
+    access is still decided in the services first.
+  `test/assistant-boundary.test.ts` runs a whole conversation against a
+  recording fake provider and checks nothing restricted is in any
+  request. Verified live the same way: a high-sensitivity upload on the
+  demo matter, four requests to a fake provider, the name in none.
+- **A conversation can't be broken by a double send.** The Send button
+  disabled itself while waiting, but Enter didn't, so a second message
+  ran a second turn alongside the first in one history. A tool request
+  then sat beside the other turn's message instead of its result, which
+  the provider refuses — on every later request, so the conversation was
+  dead. Now a message sent while one is being answered is a 409
+  (`AssistantBusyError`), and Enter waits like the button. A turn that
+  fails before anything ran takes its message back, so it can be sent
+  again. One that fails after a tool ran keeps the tool's effects (the
+  draft exists), and the next message joins that turn, so the history
+  still alternates.
+- **Limits.** A message is at most 20,000 characters
+  (`MAX_ASSISTANT_MESSAGE_LENGTH`), since each one is resent with every
+  later turn; a blank one is refused before it costs a request.
+  Conversations used to live until the server restarted, because only
+  "end" removed one and a closed tab never sends it. One unused for two
+  hours is dropped, a person keeps at most five (the oldest goes), one
+  mid-answer is never dropped, and "Start new conversation" ends the
+  previous one.
 
 What this doesn't do: give the assistant any tool a logged-in user
 couldn't already reach themselves, let it act without the same
