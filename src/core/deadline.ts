@@ -10,6 +10,7 @@
  * deadline type. If two sources disagree, that's a conflict — surfaced
  * immediately, never silently resolved by picking one.
  */
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { isCalendarDate } from "./calendar-date.js";
 
 /** The flag a WorkProduct carries when it references an agent-calculated deadline. */
@@ -166,6 +167,7 @@ export class DeadlineTracker {
     recordedBy?: string;
   }): DeadlineStatus {
     checkDeadlineInput(params);
+    assertTextLength(params.note, "a deadline's note", TEXT_LIMITS.reason);
     const k = key(params.matterId, params.type);
     const existing = this.#calculationsByKey.get(k) ?? [];
     const calculation: DeadlineCalculation = {

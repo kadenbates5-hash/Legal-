@@ -1,3 +1,4 @@
+import { TextTooLongError } from "../core/text-limits.js";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -394,6 +395,8 @@ function appointmentInstant(value: unknown, field: string): Date {
 
 function errorStatus(err: unknown): number {
   if (err instanceof RequestBodyTooLargeError) return 413;
+  // Too much text for one box (core/text-limits.ts): malformed input, whichever service refused it.
+  if (err instanceof TextTooLongError) return 400;
   if (err instanceof TooManyAttemptsError) return 429;
   if (err instanceof AuthError) {
     // The error says what kind it is. Only a real sign-in failure is a

@@ -1,3 +1,4 @@
+import { assertListLength, assertTextLength, LIST_LIMITS, TEXT_LIMITS } from "../core/text-limits.js";
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import { todayIn } from "../core/calendar-date.js";
 import type { AccessControl } from "../core/access-control.js";
@@ -335,6 +336,7 @@ export class MattersService {
     requireAttorney(actor, "reopening a matter");
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
     if (!reason.trim()) throw new Error("reopening a matter needs a reason");
+    assertTextLength(reason, "a reason for reopening", TEXT_LIMITS.reason);
     const matter = this.#store.upsert(matterId, { status: "open" });
     this.#auditLog.append({ actor, matterId, action: "matter_reopened", detail: `reason=${reason.trim()}` });
     return matter;
@@ -389,6 +391,9 @@ export class MattersService {
    */
   checkConflicts(actor: Actor, input: ConflictCheckInput): ConflictCheckResult {
     requireLegalStaff(actor);
+    // Every name checked goes into the audit entry, which is never shortened.
+    assertListLength(input.names, "a conflicts check", LIST_LIMITS.conflictNames);
+    for (const name of input.names) assertTextLength(name, "a name to check", TEXT_LIMITS.name);
     const result = this.#checker.check({
       names: input.names,
       ...(input.roleByName ? { roleByName: input.roleByName } : {}),

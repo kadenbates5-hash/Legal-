@@ -25,6 +25,7 @@
  * Durations are always derived from the two timestamps, never stored, so
  * a corrected punch can't leave a stale total behind.
  */
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { parseZonedInstant, zonedInstantProblem } from "./instant.js";
 
 /**
@@ -166,6 +167,7 @@ export class TimeClock {
    * every total downstream wrong.
    */
   clockIn(actorId: string, note?: string): Shift {
+    assertTextLength(note, "a clock-in note", TEXT_LIMITS.reason);
     const id = actorId.trim();
     if (!id) throw new TimeClockError("actorId is required", "invalid");
     const open = this.openShift(id);
@@ -188,6 +190,7 @@ export class TimeClock {
   }
 
   clockOut(actorId: string, note?: string): Shift {
+    assertTextLength(note, "a clock-out note", TEXT_LIMITS.reason);
     const open = this.openShift(actorId.trim());
     if (!open) throw new TimeClockError("not currently clocked in", "conflict");
     open.clockOutAt = this.#now().toISOString();
@@ -212,6 +215,7 @@ export class TimeClock {
     const shift = this.#shifts.find((s) => s.id === shiftId);
     if (!shift) throw new TimeClockError(`no shift '${shiftId}'`, "not_found");
     if (!params.reason.trim()) throw new TimeClockError("correcting a punch needs a reason", "invalid");
+    assertTextLength(params.reason, "a reason for the correction", TEXT_LIMITS.reason);
     // A correction that moves neither punch only adds a line to the
     // shift's history that reads as if something changed.
     if (params.clockInAt === undefined && params.clockOutAt === undefined) {

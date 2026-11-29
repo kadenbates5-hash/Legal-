@@ -1,3 +1,4 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { isWithinBusinessHours, type FirmConfig } from "../config/firm-config.js";
 import type { AccessControl } from "./access-control.js";
 import { AccessDeniedError, type Actor } from "./types.js";
@@ -207,6 +208,7 @@ export class SchedulingService {
     if (appointment.status === "completed") {
       throw new SchedulingError("cannot cancel a completed appointment");
     }
+    assertTextLength(reason, "a reason for cancelling", TEXT_LIMITS.reason);
     appointment.status = "cancelled";
     appointment.history.push({ status: "cancelled", at: new Date().toISOString(), note: reason });
     // A cancelled appointment still needs a sync pass — that's what

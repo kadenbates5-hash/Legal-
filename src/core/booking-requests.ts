@@ -1,3 +1,4 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { randomBytes } from "node:crypto";
 import type { ConflictChecker } from "./conflicts.js";
 import { addDaysToCalendarDate, isCalendarDate, todayIn } from "./calendar-date.js";
@@ -224,6 +225,7 @@ export class BookingRequestStore {
 
   markDeclined(id: string, decidedBy: string, reason: string | undefined, at: Date = new Date()): BookingRequest {
     const request = this.#requirePending(id);
+    assertTextLength(reason, "a reason for declining", TEXT_LIMITS.reason);
     request.status = "declined";
     request.decidedBy = decidedBy;
     request.decidedAt = at.toISOString();

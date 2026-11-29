@@ -3329,6 +3329,35 @@ Hardening that applies to every route, independent of any one panel.
   kilobytes. `test/request-parsing-server.test.ts` pins both halves: a
   2 MB anonymous body is a 413 before it's buffered, and the same size
   from a signed-in attorney is an ordinary upload.
+- **Every box a person types into has a size** (`core/text-limits.ts`).
+  Everything lives in the one state document every save rewrites, a
+  signed-in request may be ~34 MB, and most boxes had no limit. A probe
+  against a running server, sending 60,000 characters to each write route
+  as an attorney, had all of them stored. That covered a matter's title,
+  description, court, key-date labels and party notes, rejection and
+  revision notes, trust descriptions and reversal reasons, billed-time and
+  worked-hours descriptions, invoice lines and void reasons, appointment
+  cancellations, clock-in notes, pay-rate notes, group names, booking
+  declines and closing and reopening notes. Six of them were also copied
+  into the audit log, which is hash-chained and never shortened. Two
+  6,000,000-character drafts went in too. Each is now checked where the
+  text comes in, so the panel, the API and the Assistant meet the same
+  limit, and a refusal is a 400 naming the box and both lengths ("A
+  matter's title can be at most 300 characters (this one is 60,000).").
+  The limits are generous for each box's job: a name 300, a key-date
+  label 200, a case number 100, a reason or bill line 2,000, a review or
+  closing note 5,000, a description or memo section 20,000, and a draft
+  5,000,000 (about 2,500 pages, since a report drafted from a long PDF
+  repeats it). Lists are capped too: 200 citations, 1,000 parties, 200
+  key dates, 100 items per risk-memo list. A conflicts check takes at
+  most 100 names, since every name goes into its audit entry. Nothing is
+  checked when a saved state file loads, so a record written before the
+  limits still opens, and only has to fit when someone next changes that
+  field. The import's own trimming limits are all below these, so an
+  import can't trip them. The matching dashboard boxes carry `maxlength`,
+  so the browser stops typing at the limit first. Run again on the new
+  code, the probe got a 400 for every route and found nothing long in the
+  state file. `test/text-limits.test.ts` pins each store, and the route.
 - `serveStatic` compares against `PUBLIC_DIR + path.sep`, not a bare
   `startsWith`: the latter also accepts a sibling directory whose name
   merely begins with it, which `../public-x/secret` would reach.

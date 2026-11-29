@@ -395,7 +395,7 @@
         </div>
         <div class="field-row">
           <label class="field grow">Content
-            <textarea id="draftTemplateContent" rows="4" placeholder="Draft text…"></textarea>
+            <textarea id="draftTemplateContent" maxlength="5000000" rows="4" placeholder="Draft text…"></textarea>
           </label>
         </div>
         <label class="field checkbox"><input id="draftProtectiveOrder" type="checkbox" /> Covered by a protective order — flag it so it isn't distributed</label>
@@ -408,7 +408,7 @@
         <h3>Draft research summary</h3>
         <div class="field-row">
           <label class="field grow">Summary
-            <textarea id="researchContent" rows="3" placeholder="Summary of relevant law…"></textarea>
+            <textarea id="researchContent" maxlength="4000000" rows="3" placeholder="Summary of relevant law…"></textarea>
           </label>
         </div>
         <div class="field-row">
@@ -424,12 +424,12 @@
         <p class="subtitle-inline">Rate the severity and likelihood and say why. The score and level are computed for you and the memo goes to the Review Queue — the reviewing attorney confirms or changes the rating before it can be approved.</p>
         <div class="field-row">
           <label class="field grow">Risk description
-            <textarea id="riskDescription" rows="2" placeholder="What could go wrong, and for whom?"></textarea>
+            <textarea id="riskDescription" maxlength="20000" rows="2" placeholder="What could go wrong, and for whom?"></textarea>
           </label>
         </div>
         <div class="field-row">
           <label class="field grow">Background
-            <textarea id="riskBackground" rows="2" placeholder="Relevant facts and context (optional)"></textarea>
+            <textarea id="riskBackground" maxlength="20000" rows="2" placeholder="Relevant facts and context (optional)"></textarea>
           </label>
         </div>
         <div class="field-row">
@@ -443,7 +443,7 @@
             </select>
           </label>
           <label class="field grow">Why this severity
-            <input id="riskSeverityRationale" type="text" placeholder="Impact if it happens" />
+            <input id="riskSeverityRationale" maxlength="20000" type="text" placeholder="Impact if it happens" />
           </label>
         </div>
         <div class="field-row">
@@ -457,7 +457,7 @@
             </select>
           </label>
           <label class="field grow">Why this likelihood
-            <input id="riskLikelihoodRationale" type="text" placeholder="Precedent, triggers, current conditions" />
+            <input id="riskLikelihoodRationale" maxlength="20000" type="text" placeholder="Precedent, triggers, current conditions" />
           </label>
         </div>
         <div class="field-row">
@@ -470,7 +470,7 @@
         </div>
         <div class="field-row">
           <label class="field grow">Recommended approach
-            <textarea id="riskApproach" rows="2" placeholder="What should be done, and why"></textarea>
+            <textarea id="riskApproach" maxlength="20000" rows="2" placeholder="What should be done, and why"></textarea>
           </label>
           <label class="field grow">Next steps (one per line)
             <textarea id="riskNextSteps" rows="2" placeholder="Action — owner — deadline"></textarea>
@@ -486,7 +486,7 @@
         <h3>Draft billing narrative</h3>
         <div class="field-row">
           <label class="field grow">Narrative
-            <textarea id="billingContent" rows="2" placeholder="1.5 hrs reviewing discovery…"></textarea>
+            <textarea id="billingContent" maxlength="5000000" rows="2" placeholder="1.5 hrs reviewing discovery…"></textarea>
           </label>
         </div>
         <button class="btn primary" id="createBillingDraft">Create draft</button>
@@ -596,7 +596,7 @@
 
         <h4>Basics</h4>
         <div class="field-row">
-          <label class="field grow">Title <input id="matterTitle" placeholder="State v. Ruiz" /></label>
+          <label class="field grow">Title <input id="matterTitle" maxlength="300" placeholder="State v. Ruiz" /></label>
           <label class="field">Status
             <select id="matterStatus">
               <option value="prospective">prospective</option>
@@ -623,20 +623,20 @@
 
         <h4>Court &amp; docket</h4>
         <div class="field-row">
-          <label class="field grow">Court <input id="matterCourt" placeholder="e.g. Superior Court of California, County of Los Angeles" /></label>
-          <label class="field">Case/docket number <input id="matterCaseNumber" placeholder="e.g. 24-CR-00417" /></label>
+          <label class="field grow">Court <input id="matterCourt" maxlength="300" placeholder="e.g. Superior Court of California, County of Los Angeles" /></label>
+          <label class="field">Case/docket number <input id="matterCaseNumber" maxlength="100" placeholder="e.g. 24-CR-00417" /></label>
         </div>
 
         <h4>Opposing counsel</h4>
         <div class="field-row">
-          <label class="field grow">Name, firm, contact <input id="matterOpposingCounsel" placeholder="Jane Smith, Smith &amp; Associates &lt;jane@smithlaw.example&gt;" /></label>
+          <label class="field grow">Name, firm, contact <input id="matterOpposingCounsel" maxlength="2000" placeholder="Jane Smith, Smith &amp; Associates &lt;jane@smithlaw.example&gt;" /></label>
         </div>
 
         <h4>Key dates</h4>
         <p class="meta-tight">Quick reference only — not the redundantly-verified deadlines the Deadlines panel tracks. Nothing here needs a second source to agree.</p>
         <ul id="matterKeyDatesList" class="list"></ul>
         <div class="field-row">
-          <label class="field">Label <input id="newKeyDateLabel" placeholder="e.g. Arraignment" /></label>
+          <label class="field">Label <input id="newKeyDateLabel" maxlength="200" placeholder="e.g. Arraignment" /></label>
           <label class="field">Date <input id="newKeyDateValue" type="date" /></label>
           <button class="btn" id="addKeyDate">Add date</button>
         </div>
@@ -659,7 +659,7 @@
 
         <h4>Notes</h4>
         <div class="field-row">
-          <label class="field grow">Description / notes <textarea id="matterDescription" rows="2" placeholder="Anything worth knowing at a glance that doesn't fit the fields above"></textarea></label>
+          <label class="field grow">Description / notes <textarea id="matterDescription" maxlength="20000" rows="2" placeholder="Anything worth knowing at a glance that doesn't fit the fields above"></textarea></label>
         </div>
 
         <div class="field-row">
@@ -837,7 +837,7 @@
           <button class="btn" id="startDm">Start DM</button>
         </div>
         <div class="field-row">
-          <label class="field">New group name <input id="groupName" /></label>
+          <label class="field">New group name <input id="groupName" maxlength="300" /></label>
           <label class="field grow">Members (ctrl/cmd-click for several) <select id="groupMembers" multiple size="4"></select></label>
           <button class="btn" id="startGroup">Create group</button>
         </div>
@@ -902,7 +902,7 @@
           <label class="field">Matter ID <input id="billingMatterId" list="matterOptions" autocomplete="off" placeholder="matter to log against" /></label>
           <label class="field">Date <input id="billingDate" type="date" /></label>
           <label class="field">Hours <input id="billingHoursValue" type="number" step="0.1" min="0.1" max="24" /></label>
-          <label class="field grow">Description <input id="billingDescription" /></label>
+          <label class="field grow">Description <input id="billingDescription" maxlength="2000" /></label>
           <button class="btn primary" id="logBillingHours">Log</button>
         </div>
       </div>
@@ -949,7 +949,7 @@
           </label>
           <label class="field">Amount <input id="trustAmount" type="number" step="0.01" min="0.01" placeholder="0.00" /></label>
           <label class="field">Reference <input id="trustReference" placeholder="check no. / wire ref" /></label>
-          <label class="field grow">Description <input id="trustDescription" placeholder="what this movement was for" /></label>
+          <label class="field grow">Description <input id="trustDescription" maxlength="2000" placeholder="what this movement was for" /></label>
           <button class="btn primary" id="recordTrustEntry">Record</button>
         </div>
       </div>
@@ -1010,7 +1010,7 @@
       <div class="card">
         <div class="clock-state" id="clockState">Loading…</div>
         <div class="field-row">
-          <label class="field grow">Note (optional) <input id="clockNote" placeholder="e.g. working remote, at the courthouse" /></label>
+          <label class="field grow">Note (optional) <input id="clockNote" maxlength="2000" placeholder="e.g. working remote, at the courthouse" /></label>
           <button class="btn primary big" id="clockInBtn">Clock in</button>
           <button class="btn danger big" id="clockOutBtn" hidden>Clock out</button>
         </div>
@@ -1061,7 +1061,7 @@
           <label class="field">Person <select id="payrollActorId"></select></label>
           <label class="field">Date <input id="payrollDate" type="date" /></label>
           <label class="field">Hours <input id="payrollHours" type="number" step="0.25" min="0.25" /></label>
-          <label class="field grow">What was worked on <input id="payrollDescription" /></label>
+          <label class="field grow">What was worked on <input id="payrollDescription" maxlength="2000" /></label>
           <button class="btn primary" id="recordWorkedHours">Record</button>
         </div>
         <div class="field-row">

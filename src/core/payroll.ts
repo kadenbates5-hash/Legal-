@@ -1,3 +1,5 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
+
 /**
  * Staff payroll — what the firm pays its people.
  *
@@ -90,6 +92,7 @@ export class PayrollStore {
 
   setRate(params: { actorId: string; hourlyCents: number; effectiveFrom: string; setBy: string; note?: string }): PayRate {
     if (!params.actorId.trim()) throw new PayrollError("actorId is required");
+    assertTextLength(params.note, "a note on a pay rate", TEXT_LIMITS.reason);
     if (!Number.isInteger(params.hourlyCents)) throw new PayrollError("hourly rate must be an integer number of cents");
     if (params.hourlyCents <= 0) throw new PayrollError("hourly rate must be positive");
     // Exact arithmetic, as on the trust ledger: a rate past 2^53 cents
@@ -140,6 +143,7 @@ export class PayrollStore {
       throw new PayrollError(`${params.hoursMilli / 1000} hours on one day is more than a day — record each day separately`);
     }
     if (!params.description.trim()) throw new PayrollError("worked hours need a description");
+    assertTextLength(params.description, "a description of worked hours", TEXT_LIMITS.line);
 
     const entry: WorkedHoursEntry = Object.freeze({
       id: `worked_${this.#nextId++}`,

@@ -1,3 +1,5 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
+
 /**
  * Internal staff messaging: direct (1:1), group, and firm-wide
  * announcements. Deliberately separate from `WorkProductStore`/
@@ -127,6 +129,7 @@ export class MessagingStore {
   createGroup(name: string, createdBy: string, memberIds: string[]): Conversation {
     const trimmedName = name.trim();
     if (!trimmedName) throw new Error("a group conversation needs a name");
+    assertTextLength(trimmedName, "a group conversation's name", TEXT_LIMITS.name);
     const participantIds = [...new Set([createdBy, ...memberIds])];
     const conversation: Conversation = {
       id: `conv_${this.#nextConversationId++}`,

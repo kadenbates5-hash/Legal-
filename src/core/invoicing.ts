@@ -1,3 +1,4 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { isCalendarDate } from "./calendar-date.js";
 
 /**
@@ -255,6 +256,7 @@ export class InvoiceStore {
       );
     }
     if (!params.description.trim()) throw new InvoicingError("every line item needs a description");
+    assertTextLength(params.description, "a line item's description", TEXT_LIMITS.line);
     // The bill prints time, expenses and fixed fees under their own
     // headings; a line in any other category was totalled but printed
     // nowhere.
@@ -321,6 +323,7 @@ export class InvoiceStore {
       );
     }
     if (!reason.trim()) throw new InvoicingError("voiding an invoice needs a reason");
+    assertTextLength(reason, "a reason for voiding", TEXT_LIMITS.reason);
     invoice.status = "void";
     invoice.voidedAt = new Date().toISOString();
     invoice.voidReason = reason.trim();

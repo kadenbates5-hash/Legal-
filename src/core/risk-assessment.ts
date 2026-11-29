@@ -1,3 +1,5 @@
+import { assertListLength, assertTextLength, LIST_LIMITS, TEXT_LIMITS } from "./text-limits.js";
+
 /**
  * Legal risk assessment: a severity x likelihood score, the action
  * guidance for each resulting level, and the memo layout. Adapted for a
@@ -136,6 +138,28 @@ function required(name: string, value: string): string {
 
 /** Validates the input, computes the score, and renders the memo text. */
 export function renderRiskMemo(input: RiskAssessmentInput): { content: string; risk: RiskScore } {
+  // Each box of the memo is a memo-sized box; each list a list of short items.
+  for (const [what, value] of [
+    ["the risk description", input.description],
+    ["the background", input.background],
+    ["the severity rationale", input.severityRationale],
+    ["the likelihood rationale", input.likelihoodRationale],
+    ["the recommended approach", input.recommendedApproach],
+    ["the residual risk", input.residualRisk],
+    ["the monitoring plan", input.monitoringPlan],
+  ] as const) {
+    assertTextLength(value, what, TEXT_LIMITS.memo);
+  }
+  for (const [what, items] of [
+    ["the contributing factors", input.contributingFactors],
+    ["the mitigating factors", input.mitigatingFactors],
+    ["the next steps", input.nextSteps],
+  ] as const) {
+    assertListLength(items, what, LIST_LIMITS.memoItems);
+    for (const item of items ?? []) assertTextLength(item, `an item in ${what}`, TEXT_LIMITS.line);
+  }
+  assertListLength(input.mitigationOptions, "the mitigation options", LIST_LIMITS.memoItems);
+  for (const o of input.mitigationOptions ?? []) assertTextLength(o.option, "a mitigation option", TEXT_LIMITS.line);
   const description = required("risk description", input.description);
   const severityRationale = required("severity rationale", input.severityRationale);
   const likelihoodRationale = required("likelihood rationale", input.likelihoodRationale);

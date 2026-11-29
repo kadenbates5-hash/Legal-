@@ -1,3 +1,5 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
+
 /**
  * Client trust accounting (IOLTA).
  *
@@ -139,6 +141,7 @@ export class TrustLedger {
     if (!params.description.trim()) {
       throw new TrustAccountingError("every trust entry needs a description — an unexplained movement of client funds is an audit finding", "invalid");
     }
+    assertTextLength(params.description, "a trust entry's description", TEXT_LIMITS.line);
     return this.#append({
       matterId,
       type: params.type,
@@ -171,6 +174,7 @@ export class TrustLedger {
       throw new TrustAccountingError(`entry '${entryId}' has already been reversed`);
     }
     if (!reason.trim()) throw new TrustAccountingError("a reversal needs a reason", "invalid");
+    assertTextLength(reason, "a reason for reversing", TEXT_LIMITS.reason);
 
     // Exactly undo the original's effect on the balance.
     const signedDelta = INCREASES_BALANCE.has(original.type) ? -original.amountCents : original.amountCents;

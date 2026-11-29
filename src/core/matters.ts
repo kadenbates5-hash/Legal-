@@ -1,3 +1,4 @@
+import { assertListLength, assertTextLength, LIST_LIMITS, TEXT_LIMITS } from "./text-limits.js";
 import { isCalendarDate } from "./calendar-date.js";
 
 /**
@@ -253,6 +254,24 @@ export class MatterStore {
       inputStatus = matterStatusFrom(input.status);
       if (!inputStatus) throw new Error(`status must be prospective, open or closed (got '${String(input.status)}')`);
     }
+    // What a person types into the record (core/text-limits.ts). Checked
+    // here, where every edit comes in, so the panel, the API and the
+    // Assistant meet the same limits.
+    assertTextLength(input.title, "a matter's title", TEXT_LIMITS.name);
+    assertTextLength(input.description, "a matter's description", TEXT_LIMITS.memo);
+    assertTextLength(input.court, "the court", TEXT_LIMITS.name);
+    assertTextLength(input.caseNumber, "the court case number", TEXT_LIMITS.reference);
+    assertTextLength(input.opposingCounsel, "opposing counsel", TEXT_LIMITS.reason);
+    assertTextLength(input.closingNote, "a closing note", TEXT_LIMITS.note);
+    assertListLength(input.parties, "a matter's party list", LIST_LIMITS.parties);
+    assertListLength(input.keyDates, "a matter's key dates", LIST_LIMITS.keyDates);
+    for (const p of input.parties ?? []) {
+      assertTextLength(p.name, "a party's name", TEXT_LIMITS.name);
+      assertTextLength(p.note, `the note on ${typeof p.name === "string" ? p.name.slice(0, 60) : "a party"}`, TEXT_LIMITS.line);
+      assertTextLength(p.email, "a party's email address", 254);
+      assertTextLength(p.phone, "a party's phone number", 40);
+    }
+    for (const d of input.keyDates ?? []) assertTextLength(d.label, "a key date's label", TEXT_LIMITS.label);
     const markedBefore = new Set((existing?.parties ?? []).filter((p) => p.highSensitivity).map((p) => p.name.toLowerCase()));
     const parties = input.parties?.map((p): MatterParty => {
       const name = typeof p.name === "string" ? p.name.trim() : "";

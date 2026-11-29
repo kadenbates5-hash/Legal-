@@ -1,3 +1,4 @@
+import { assertListLength, assertTextLength, LIST_LIMITS, TEXT_LIMITS } from "../core/text-limits.js";
 import { AccessControl } from "../core/access-control.js";
 import { renderRiskMemo, type RiskAssessmentInput } from "../core/risk-assessment.js";
 import type { AuditLog } from "../core/audit.js";
@@ -180,6 +181,8 @@ export class ParalegalDraftingSession {
     if (request.citations.length === 0) {
       throw new Error("a research summary must include at least one citation");
     }
+    assertListLength(request.citations, "a research summary", LIST_LIMITS.citations);
+    for (const citation of request.citations) assertTextLength(citation, "a citation", TEXT_LIMITS.line);
     const content = `${request.content}\n\nCitations:\n${request.citations.map((c) => `- ${c}`).join("\n")}`;
     const workProduct = this.#startDraft("research_summary", content, "draft legal research summary");
     workProduct.addFlag(RESEARCH_REQUIRES_VERIFICATION_FLAG);
@@ -253,6 +256,8 @@ export class ParalegalDraftingSession {
     category: "case_file" | "billing_internal" = "case_file",
   ): WorkProduct {
     this.#accessControl.authorize({ actor: this.#actor, matterId: this.#matterId, category });
+    // Every draft, of every kind, is created here.
+    assertTextLength(content, "a draft", TEXT_LIMITS.draft);
 
     const utilizationEntryId = this.#utilization?.start({
       matterId: this.#matterId,

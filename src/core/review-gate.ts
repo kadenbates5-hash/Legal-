@@ -1,3 +1,4 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { ReviewGateError, type Actor } from "./types.js";
 import type { AuditLog } from "./audit.js";
 import type { DeadlineType } from "./deadline.js";
@@ -150,6 +151,7 @@ export class WorkProduct {
         `cannot revise content from status '${this.status}': content is locked once submitted for review`,
       );
     }
+    assertTextLength(newContent, "a draft", TEXT_LIMITS.draft);
     const changed = newContent !== this.#content;
     this.#content = newContent;
     this.#record("revise_draft", actor, undefined);
@@ -194,6 +196,7 @@ export class WorkProduct {
     if (this.status !== "pending_review") {
       throw new ReviewGateError(`cannot request revision from status '${this.status}'`);
     }
+    assertTextLength(note, "a revision note", TEXT_LIMITS.note);
     this.#transition(actor, "revision_requested", note);
   }
 
@@ -202,6 +205,7 @@ export class WorkProduct {
     if (this.status !== "pending_review") {
       throw new ReviewGateError(`cannot reject from status '${this.status}'`);
     }
+    assertTextLength(reason, "a reason for rejecting", TEXT_LIMITS.note);
     this.#transition(actor, "rejected", reason);
   }
 

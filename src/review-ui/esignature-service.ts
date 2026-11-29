@@ -1,3 +1,4 @@
+import { assertTextLength, TEXT_LIMITS } from "../core/text-limits.js";
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import { restrictedMaterialMessage } from "../core/high-sensitivity.js";
 import type { AccessControl } from "../core/access-control.js";
@@ -230,6 +231,7 @@ export class ESignatureService {
     this.#accessControl.authorize({ actor, matterId, category: "case_file" });
     this.#requireOnMatter(matterId, id);
     if (!reason.trim()) throw new EsignatureError("a reason is required to void a signature request");
+    assertTextLength(reason, "a reason for voiding", TEXT_LIMITS.reason);
     const updated = this.#store.void(id, actor.id, reason.trim());
     this.#auditLog.append({ actor, matterId, action: "esignature_voided", detail: `envelope=${id} reason=${reason.trim()}` });
     return summarize(updated);

@@ -1,3 +1,4 @@
+import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 import { isCalendarDate } from "./calendar-date.js";
 
 /**
@@ -42,6 +43,8 @@ export class BillingHoursStore {
     if (!params.description.trim()) {
       throw new Error("description is required");
     }
+    // It becomes a line on the client's itemised bill.
+    assertTextLength(params.description, "a time entry's description", TEXT_LIMITS.line);
     const entry: BillingHoursEntry = {
       id: `hrs_${this.#nextId++}`,
       matterId: params.matterId,
