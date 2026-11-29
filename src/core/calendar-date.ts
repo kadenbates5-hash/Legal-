@@ -94,6 +94,54 @@ export function dayOf(iso: string, timeZone?: string): string {
   return Number.isNaN(ms) ? iso.slice(0, 10) : todayIn(timeZone, new Date(ms));
 }
 
+/** The wall clock reading at `at` in `timeZone`, as if it were UTC — so subtracting `at` gives the zone's offset. */
+function wallClockAsUtc(at: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(at);
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second"), at.getUTCMilliseconds());
+}
+
+/**
+ * The same time of day, `days` calendar days later, where the firm is.
+ *
+ * Adding 7 × 24 hours to "6pm Friday" lands on 5pm or 7pm the next Friday
+ * whenever the clocks change in between, so a weekly on-call shift would
+ * drift an hour twice a year. This keeps the wall clock: 6pm stays 6pm in
+ * `timeZone` (on this machine's clock with no zone). A time the change
+ * skips (2:30am the night the clocks go forward) comes out an hour later;
+ * one it repeats comes out as the first of the two.
+ */
+export function addLocalDays(at: Date, days: number, timeZone?: string): Date {
+  if (!timeZone) {
+    const local = new Date(at.getTime());
+    local.setDate(local.getDate() + days);
+    return local;
+  }
+  const wall = wallClockAsUtc(at, timeZone);
+  const target = wall + days * 86_400_000;
+  // The zone's offset at the answer isn't known until the answer is, so
+  // guess with today's and correct once with the offset found there.
+  const offsetHere = wall - at.getTime();
+  let guess = target - offsetHere;
+  const offsetThere = wallClockAsUtc(new Date(guess), timeZone) - guess;
+  if (offsetThere !== offsetHere) {
+    const second = target - offsetThere;
+    // In a skipped hour neither offset reads back as the time asked for;
+    // take the later instant, which is the hour after the gap.
+    guess = wallClockAsUtc(new Date(second), timeZone) === target ? second : Math.max(guess, second);
+  }
+  return new Date(guess);
+}
+
 /** `isoDate` plus `days` whole days (calendar arithmetic, no zone involved). */
 export function addDaysToCalendarDate(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.split("-").map(Number) as [number, number, number];

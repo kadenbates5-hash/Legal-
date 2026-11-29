@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { addLocalDays } from "./calendar-date.js";
 import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
 
 /**
@@ -25,12 +26,26 @@ import { assertTextLength, TEXT_LIMITS } from "./text-limits.js";
  */
 export const MAX_ON_CALL_SHIFT_MS = 14 * 24 * 60 * 60_000;
 
+/**
+ * Most firms share nights and weekends on a regular pattern, so a shift
+ * can be repeated weekly when it's added: the same hours, the same day of
+ * the week, for up to half a year. Each week is an ordinary shift of its
+ * own (it can be removed on its own, and it's what the pager reads), and
+ * they share a `seriesId` so the rest of a pattern can be taken off in one
+ * go when someone leaves it. A repeat keeps the firm's wall clock across a
+ * daylight-saving change (`addLocalDays`), so "6pm Friday" stays 6pm.
+ */
+export const MAX_ON_CALL_REPEAT_WEEKS = 26;
+const WEEK_MS = 7 * 24 * 60 * 60_000;
+
 export interface OnCallShift {
   id: string;
   actorId: string;
   startsAt: string;
   endsAt: string;
   note?: string;
+  /** Shared by the weeks of a shift added to repeat weekly. */
+  seriesId?: string;
   createdBy: string;
   createdAt: string;
 }
@@ -48,6 +63,46 @@ export class OnCallRota {
   #shifts = new Map<string, OnCallShift>();
 
   add(params: { actorId: string; startsAt: Date; endsAt: Date; note?: string; createdBy: string }, now: Date = new Date()): OnCallShift {
+    const shift = this.#checked(params, now);
+    this.#shifts.set(shift.id, shift);
+    return { ...shift };
+  }
+
+  /**
+   * The shift and the same hours each following week, `weeks` shifts in
+   * all, kept to the wall clock in `timeZone`. All of them are checked
+   * before any is added, so a refusal adds nothing.
+   */
+  addWeekly(
+    params: { actorId: string; startsAt: Date; endsAt: Date; note?: string; createdBy: string },
+    repeat: { weeks: number; timeZone?: string },
+    now: Date = new Date(),
+  ): OnCallShift[] {
+    const weeks = repeat.weeks;
+    if (!Number.isSafeInteger(weeks) || weeks < 1 || weeks > MAX_ON_CALL_REPEAT_WEEKS) {
+      throw new OnCallError(`a shift can repeat for 1 to ${MAX_ON_CALL_REPEAT_WEEKS} weeks`);
+    }
+    if (weeks > 1 && params.endsAt.getTime() - params.startsAt.getTime() > WEEK_MS) {
+      throw new OnCallError("a shift that repeats weekly can be at most a week long, or each week would overlap the next");
+    }
+    const seriesId = weeks > 1 ? `oncall_series_${randomUUID()}` : undefined;
+    const shifts: OnCallShift[] = [];
+    for (let k = 0; k < weeks; k++) {
+      const shift = this.#checked(
+        {
+          ...params,
+          startsAt: addLocalDays(params.startsAt, 7 * k, repeat.timeZone),
+          endsAt: addLocalDays(params.endsAt, 7 * k, repeat.timeZone),
+        },
+        now,
+      );
+      shifts.push(seriesId ? { ...shift, seriesId } : shift);
+    }
+    for (const shift of shifts) this.#shifts.set(shift.id, shift);
+    return shifts.map((s) => ({ ...s }));
+  }
+
+  #checked(params: { actorId: string; startsAt: Date; endsAt: Date; note?: string; createdBy: string }, now: Date): OnCallShift {
     const actorId = params.actorId.trim();
     if (!actorId) throw new OnCallError("say who is on call");
     const start = params.startsAt.getTime();
@@ -58,7 +113,7 @@ export class OnCallRota {
     if (end <= now.getTime()) throw new OnCallError("that shift has already ended");
     assertTextLength(params.note, "a shift's note", TEXT_LIMITS.reason);
     const note = params.note?.trim();
-    const shift: OnCallShift = {
+    return {
       id: `oncall_${randomUUID()}`,
       actorId,
       startsAt: new Date(start).toISOString(),
@@ -67,8 +122,6 @@ export class OnCallRota {
       createdBy: params.createdBy,
       createdAt: now.toISOString(),
     };
-    this.#shifts.set(shift.id, shift);
-    return { ...shift };
   }
 
   /** Removes a shift that hasn't ended. An ended one is the record of who was on call. */
@@ -80,6 +133,24 @@ export class OnCallRota {
     }
     this.#shifts.delete(id);
     return { ...shift };
+  }
+
+  /**
+   * Removes a shift and every later week of its pattern, as `remove` would
+   * each of them. Weeks that have ended stay, and so does anything before
+   * this one. A shift that isn't part of a pattern is removed on its own.
+   */
+  removeFollowing(id: string, now: Date = new Date()): OnCallShift[] {
+    const first = this.#shifts.get(id);
+    if (!first) throw new OnCallError(`no on-call shift '${id}'`, "not_found");
+    const removed = [this.remove(id, now)];
+    if (!first.seriesId) return removed;
+    for (const shift of this.#sorted()) {
+      if (shift.seriesId === first.seriesId && shift.startsAt > first.startsAt && Date.parse(shift.endsAt) > now.getTime()) {
+        removed.push(this.remove(shift.id, now));
+      }
+    }
+    return removed;
   }
 
   get(id: string): OnCallShift | undefined {

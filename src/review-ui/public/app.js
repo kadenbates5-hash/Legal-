@@ -3581,13 +3581,19 @@ async function loadOnCall() {
   document.getElementById("onCallForm").hidden = !attorney;
   const zone = document.getElementById("onCallZone");
   zone.hidden = !attorney;
-  if (attorney) {
-    zone.textContent = `Times are in your time zone (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`;
-    fillPeopleSelect(document.getElementById("onCallActorId"));
-  }
+  if (attorney) fillPeopleSelect(document.getElementById("onCallActorId"));
   const list = document.getElementById("onCallList");
   try {
-    const { shifts } = await api("/api/on-call");
+    const { shifts, timeZone } = await api("/api/on-call");
+    if (attorney) {
+      const mine = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      zone.textContent =
+        !timeZone || timeZone === mine
+          ? `Times are in your time zone (${mine}). A weekly repeat stays at the same time when the clocks change.`
+          : `Times are in your time zone (${mine}). A weekly repeat keeps the firm's clock (${timeZone}), so 6pm there stays 6pm when its clocks change.`;
+    }
+    // Later weeks of each repeating shift still on the list, so a row can say how many follow it.
+    const laterWeeks = (shift) => shifts.filter((s) => shift.seriesId && s.seriesId === shift.seriesId && s.startsAt > shift.startsAt).length;
     list.innerHTML = "";
     if (shifts.length === 0) {
       list.innerHTML = '<li class="static empty">Nobody is on the rota, so urgent calls page only the people the server lists.</li>';
@@ -3599,6 +3605,7 @@ async function loadOnCall() {
         <strong>${escapeHtml(shift.name)}</strong>
         ${shift.current ? '<span class="badge approved">on call now</span>' : ""}
         ${shift.unreachableBecause ? '<span class="badge rejected">can\'t be paged</span>' : ""}
+        ${shift.seriesId ? '<span class="badge">weekly</span>' : ""}
         <div class="meta">${escapeHtml(onCallWhen(shift.startsAt))} until ${escapeHtml(onCallWhen(shift.endsAt))}</div>
         ${shift.note ? `<div class="meta">${escapeHtml(shift.note)}</div>` : ""}
         <div class="meta">${escapeHtml(onCallReach(shift))}</div>
@@ -3619,6 +3626,22 @@ async function loadOnCall() {
         });
         remove.classList.add("danger");
         actions.appendChild(remove);
+        const later = laterWeeks(shift);
+        if (later > 0) {
+          const removeAll = mkButton(`Remove this and ${later} later ${later === 1 ? "week" : "weeks"}`, async () => {
+            if (!confirm(`Take ${shift.name} off the rota from ${onCallWhen(shift.startsAt)}, and the ${later} weekly ${later === 1 ? "shift" : "shifts"} after it?`)) return;
+            showError("");
+            try {
+              const { removed } = await api(`/api/on-call/${encodeURIComponent(shift.id)}?following=true`, { method: "DELETE" });
+              await loadOnCall();
+              showToast(`${removed.length} ${removed.length === 1 ? "shift" : "shifts"} removed.`, "success");
+            } catch (err) {
+              showError(err.message);
+            }
+          });
+          removeAll.classList.add("danger");
+          actions.appendChild(removeAll);
+        }
         li.appendChild(actions);
       }
       list.appendChild(li);
@@ -3638,18 +3661,26 @@ document.getElementById("addOnCallShift")?.addEventListener("click", async () =>
   }
   try {
     // The pickers are in this browser's zone; the server is sent the instant.
-    await api("/api/on-call", {
+    const added = await api("/api/on-call", {
       method: "POST",
       body: JSON.stringify({
         actorId: document.getElementById("onCallActorId").value,
         startsAt: new Date(start).toISOString(),
         endsAt: new Date(end).toISOString(),
         note: document.getElementById("onCallNote").value,
+        repeatWeeks: Number(document.getElementById("onCallRepeat").value),
       }),
     });
     document.getElementById("onCallNote").value = "";
+    // Back to "just this once", so the next shift doesn't repeat by accident.
+    document.getElementById("onCallRepeat").value = "1";
     await loadOnCall();
-    showToast("Shift added to the rota.", "success");
+    showToast(
+      added.weeksAdded > 1
+        ? `${added.weeksAdded} weekly shifts added, the last ending ${onCallWhen(added.lastEndsAt)}.`
+        : "Shift added to the rota.",
+      "success",
+    );
   } catch (err) {
     showError(err.message);
   }

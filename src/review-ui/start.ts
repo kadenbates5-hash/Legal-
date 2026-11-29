@@ -973,6 +973,7 @@ const onCall = new OnCallService({
       : undefined;
   },
   channels: { email: emailSender.canSend, sms: pagingSms !== undefined },
+  timeZone: FIRM_TIME_ZONE,
 });
 const phoneLine = Boolean(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && PUBLIC_BASE_URL);
 /** A rota can page someone: there's a phone line taking calls and a way to send. */

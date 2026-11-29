@@ -1,7 +1,7 @@
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AuditLog } from "../core/audit.js";
 import { parseZonedInstant, zonedInstantProblem } from "../core/instant.js";
-import { OnCallError, OnCallRota, type OnCallShift } from "../core/on-call.js";
+import { MAX_ON_CALL_REPEAT_WEEKS, OnCallError, OnCallRota, type OnCallShift } from "../core/on-call.js";
 
 /**
  * Backs the Schedule panel's "On call for urgent calls" card, and tells
@@ -32,6 +32,13 @@ export interface OnCallShiftView extends OnCallShift {
   unreachableBecause?: string;
 }
 
+/** What adding a shift answers: the first week, and how many weeks were added when it repeats. */
+export interface AddedOnCallShift extends OnCallShiftView {
+  weeksAdded: number;
+  /** When the last week ends, for a shift that repeats. */
+  lastEndsAt: string;
+}
+
 /** An account's phone in the form a text can go to, or undefined. Spaces, dashes, dots and brackets are ignored. */
 export function textablePhone(phone: string | undefined): string | undefined {
   const compact = (phone ?? "").replace(/[\s\-().]/g, "");
@@ -53,6 +60,7 @@ export class OnCallService {
   #auditLog: AuditLog;
   #person: (actorId: string) => OnCallPerson | undefined;
   #channels: { email: boolean; sms: boolean };
+  #timeZone: string | undefined;
   #now: () => Date;
 
   constructor(params: {
@@ -62,23 +70,39 @@ export class OnCallService {
     person: (actorId: string) => OnCallPerson | undefined;
     /** Which ways of paging this server has: a mail server, and Twilio texting. */
     channels: { email: boolean; sms: boolean };
+    /** The firm's zone: a weekly repeat keeps its wall clock. Absent, this machine's. */
+    timeZone?: string;
     now?: () => Date;
   }) {
     this.#rota = params.rota;
     this.#auditLog = params.auditLog;
     this.#person = params.person;
     this.#channels = params.channels;
+    this.#timeZone = params.timeZone;
     this.#now = params.now ?? (() => new Date());
   }
 
   /** What's on now and what's coming. Ended shifts stay in the store as a record, but off this list. */
-  list(actor: Actor): { shifts: OnCallShiftView[]; channels: { email: boolean; sms: boolean } } {
+  list(actor: Actor): {
+    shifts: OnCallShiftView[];
+    channels: { email: boolean; sms: boolean };
+    timeZone?: string;
+    maxRepeatWeeks: number;
+  } {
     requireStaff(actor);
     const now = this.#now();
-    return { shifts: this.#rota.listFrom(now).map((s) => this.#view(s, now)), channels: { ...this.#channels } };
+    return {
+      shifts: this.#rota.listFrom(now).map((s) => this.#view(s, now)),
+      channels: { ...this.#channels },
+      ...(this.#timeZone ? { timeZone: this.#timeZone } : {}),
+      maxRepeatWeeks: MAX_ON_CALL_REPEAT_WEEKS,
+    };
   }
 
-  add(actor: Actor, input: { actorId?: unknown; startsAt?: unknown; endsAt?: unknown; note?: unknown }): OnCallShiftView {
+  add(
+    actor: Actor,
+    input: { actorId?: unknown; startsAt?: unknown; endsAt?: unknown; note?: unknown; repeatWeeks?: unknown },
+  ): AddedOnCallShift {
     requireAttorney(actor, "adding to");
     const actorId = typeof input.actorId === "string" ? input.actorId.trim() : "";
     const person = actorId ? this.#person(actorId) : undefined;
@@ -91,18 +115,26 @@ export class OnCallService {
     if (!startsAt) throw new OnCallError(zonedInstantProblem("startsAt", input.startsAt));
     const endsAt = parseZonedInstant(input.endsAt);
     if (!endsAt) throw new OnCallError(zonedInstantProblem("endsAt", input.endsAt));
+    const weeks = input.repeatWeeks === undefined || input.repeatWeeks === null || input.repeatWeeks === "" ? 1 : Number(input.repeatWeeks);
     const now = this.#now();
-    const shift = this.#rota.add(
+    const shifts = this.#rota.addWeekly(
       { actorId, startsAt, endsAt, ...(typeof input.note === "string" ? { note: input.note } : {}), createdBy: actor.id },
+      { weeks, ...(this.#timeZone ? { timeZone: this.#timeZone } : {}) },
       now,
     );
-    this.#auditLog.append({
-      actor,
-      matterId: undefined,
-      action: "on_call_shift_added",
-      detail: `shift=${shift.id} person=${actorId} from=${shift.startsAt} to=${shift.endsAt}`,
+    // One entry per week: each is a shift of its own, removable on its own.
+    shifts.forEach((shift, k) => {
+      this.#auditLog.append({
+        actor,
+        matterId: undefined,
+        action: "on_call_shift_added",
+        detail:
+          `shift=${shift.id} person=${actorId} from=${shift.startsAt} to=${shift.endsAt}` +
+          (shift.seriesId ? ` series=${shift.seriesId} week=${k + 1}/${shifts.length}` : ""),
+      });
     });
-    return this.#view(shift, now);
+    const first = shifts[0]!;
+    return { ...this.#view(first, now), weeksAdded: shifts.length, lastEndsAt: shifts[shifts.length - 1]!.endsAt };
   }
 
   remove(actor: Actor, id: string): OnCallShiftView {
@@ -116,6 +148,24 @@ export class OnCallService {
       detail: `shift=${shift.id} person=${shift.actorId} from=${shift.startsAt} to=${shift.endsAt}`,
     });
     return this.#view(shift, now);
+  }
+
+  /** Removes a shift and the later weeks of its pattern that haven't ended, each audited. */
+  removeFollowing(actor: Actor, id: string): { removed: OnCallShiftView[] } {
+    requireAttorney(actor, "removing from");
+    const now = this.#now();
+    const removed = this.#rota.removeFollowing(id, now);
+    for (const shift of removed) {
+      this.#auditLog.append({
+        actor,
+        matterId: undefined,
+        action: "on_call_shift_removed",
+        detail:
+          `shift=${shift.id} person=${shift.actorId} from=${shift.startsAt} to=${shift.endsAt}` +
+          (shift.seriesId ? ` series=${shift.seriesId}` : ""),
+      });
+    }
+    return { removed: removed.map((s) => this.#view(s, now)) };
   }
 
   /**

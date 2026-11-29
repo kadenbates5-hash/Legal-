@@ -1661,10 +1661,38 @@ record of who's on call, kept in Docket and set from the Schedule panel.
   the real SMTP client. A paralegal with no contact on file showed
   "can't be paged" with the reason, and saw the rota without the form,
   at desktop and phone width with no errors.
+- *Repeating weekly.* Most firms share nights and weekends on a regular
+  pattern, and adding the same shift by hand every week is how a week
+  gets missed. The form's "Repeat" picker adds the shift and the same
+  hours on the same weekday for up to 26 weeks (`repeatWeeks` on
+  `POST /api/on-call`, `OnCallRota.addWeekly()`). Each week is an
+  ordinary shift: the pager reads it like any other, it can be removed
+  on its own, and each is audited (`week=2/8` in the entry). They share
+  a `seriesId`, so "Remove this and N later weeks"
+  (`DELETE /api/on-call/:id?following=true`, `removeFollowing()`)
+  takes someone off the rest of a pattern. Weeks that have ended stay,
+  as the record of who was on call.
+  - *The firm's clock, not 168 hours.* Adding seven days of hours to
+    "6pm Friday" lands on 5pm or 7pm whenever the clocks change in
+    between, so a weekly shift would drift an hour twice a year.
+    `addLocalDays()` (`core/calendar-date.ts`) keeps the wall clock in
+    the firm's zone (see "The firm's day"): 6pm stays 6pm. A time the
+    change skips comes out an hour later. A time it repeats comes out as
+    the first of the two. The panel says which zone that is when it
+    isn't the browser's.
+  - Every week is checked before any is added, so a bad note or a
+    shift that would already be over adds nothing. A shift that repeats
+    can be at most a week long, or each week would overlap the next.
+  - `test/on-call-rota.test.ts` pins the arithmetic both ways across
+    New York's changes and Sydney's, the pattern, its removal, the
+    audit and the routes. Verified live with the browser in New York:
+    four weekly shifts added from the panel, "Remove this and 2 later
+    weeks" on the second took three off, and a paralegal saw the weeks
+    without buttons, at desktop and phone width with no errors.
 
-What this doesn't do: rotate on its own (a shift is added by hand; a
-repeating weekly pattern isn't built), escalate more than once, or page
-by voice call.
+What this doesn't do: rotate between people on its own (a pattern is one
+person's; a rotation is a pattern per person), escalate more than once,
+or page by voice call.
 
 `createReviewServer`'s signature changed as part of this: it now takes a
 single `ReviewServerOptions` object (`{ scheduling?, intake?, accounts?,
@@ -4978,8 +5006,9 @@ above). Still open:
   number's voice webhook at `/api/voice/twilio/incoming`) — see
   "Telephony integration — Twilio" above for what's code vs. what's a
   one-time console step; the code side is done
-- A repeating on-call pattern. The rota (see "Who's on call") takes one
-  shift at a time, added by hand on the Schedule panel
+- An automatic on-call rotation between people. A shift can repeat
+  weekly for one person (see "Who's on call"), so a rotation is one
+  pattern per person, set up by hand
 - Voicebox's specific caveats remain (see "Voicebox voice integration"
   above): best-effort `/transcribe` contract, no concurrency/uptime
   guarantees, must run co-located with whatever answers the call

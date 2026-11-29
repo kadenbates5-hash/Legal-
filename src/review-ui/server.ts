@@ -1674,12 +1674,27 @@ async function handleRequest(
       }
       if (segments.length === 0 && req.method === "POST") {
         const body = await readJsonBody(req);
-        sendJson(res, 200, onCall.add(actor, { actorId: body["actorId"], startsAt: body["startsAt"], endsAt: body["endsAt"], note: body["note"] }));
+        sendJson(
+          res,
+          200,
+          onCall.add(actor, {
+            actorId: body["actorId"],
+            startsAt: body["startsAt"],
+            endsAt: body["endsAt"],
+            note: body["note"],
+            repeatWeeks: body["repeatWeeks"],
+          }),
+        );
         onMutated?.();
         return;
       }
       if (segments.length === 1 && req.method === "DELETE") {
-        sendJson(res, 200, onCall.remove(actor, segments[0]!));
+        // ?following=true also takes off the later weeks of a repeating shift.
+        sendJson(
+          res,
+          200,
+          url.searchParams.get("following") === "true" ? onCall.removeFollowing(actor, segments[0]!) : onCall.remove(actor, segments[0]!),
+        );
         onMutated?.();
         return;
       }
