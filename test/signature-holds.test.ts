@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import { readFileSync } from "node:fs";
 import { PDFDocument } from "pdf-lib";
 import { ESignatureService, SIGNATURE_ON_HOLD_MESSAGE } from "../src/review-ui/esignature-service.js";
 import { ESignatureStore, EsignatureError, envelopeSourceMarks } from "../src/core/esignature.js";
@@ -188,5 +189,83 @@ describe("over HTTP", () => {
     expect((await pdf.json()).error).toBe(SIGNATURE_ON_HOLD_MESSAGE);
     const sign = await fetch(`${base}/api/sign/${tokens[0]}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ signatureText: "Jane Doe" }) });
     expect(sign.status).toBe(409);
+  });
+});
+
+/**
+ * A hold only showed on the Signatures panel, opened one matter at a
+ * time, so a request stuck on hold waited until someone happened to look,
+ * with the signer outside the firm holding a link that wouldn't open.
+ * Home's "Needs your attention" lists them, from one list across matters
+ * that leaves out what the viewer can't reach.
+ */
+describe("the list of requests on hold, across matters", () => {
+  async function onTwoMatters() {
+    const e = env();
+    e.accessControl.assignParalegal("p3", "m2");
+    const first = await sendFile(e, "Plea offer.pdf");
+    const second = await sendFile(e, "Proffer — J. Ruiz.pdf");
+    const third = await sendFile(e, "Engagement letter.pdf"); // stays pending, never marked
+    const other = e.documents.upload({ matterId: "m2", fileName: "Discovery index.pdf", contentType: "application/pdf", content: PDF, uploadedBy: "a1" });
+    const otherSent = await e.esignature.send(attorney, {
+      matterId: "m2",
+      title: "",
+      sourceKind: "document",
+      sourceId: other.id,
+      signers: [{ name: "Lee Park", email: "lee@example.com" }],
+    });
+    e.documents.setProtectiveOrder(first.doc.id, true);
+    e.documents.setHighSensitivity(second.doc.id, true);
+    e.documents.setProtectiveOrder(other.id, true);
+    return { e, first, second, third, otherSent };
+  }
+
+  it("lists only pending requests that are held, oldest first, and only on matters the caller can reach", async () => {
+    const { e, first, second, otherSent } = await onTwoMatters();
+    const ids = (a: Actor) => e.esignature.listOnHold(a).map((x) => x.id);
+    expect(ids(attorney)).toEqual([first.envelope.id, second.envelope.id, otherSent.envelope.id]);
+    expect(e.esignature.listOnHold(attorney)[1]!.onHold).toEqual(["high_sensitivity"]);
+    // The paralegal on m1 without the tier: the protective-order hold only.
+    expect(ids(paralegal)).toEqual([first.envelope.id]);
+    expect(ids(tierParalegal)).toEqual([first.envelope.id, second.envelope.id]);
+    expect(ids({ id: "p3", role: "paralegal" })).toEqual([otherSent.envelope.id]);
+    // Reading the list writes no denials, though most rows were out of reach.
+    const before = e.auditLog.read("attorney").length;
+    e.esignature.listOnHold(paralegal);
+    expect(e.auditLog.read("attorney")).toHaveLength(before);
+    expect(() => e.esignature.listOnHold({ id: "r1", role: "receptionist" })).toThrow(AccessDeniedError);
+    expect(() => e.esignature.listOnHold({ id: "c1", role: "client" })).toThrow(AccessDeniedError);
+  });
+
+  it("drops a request once it's voided, or once the mark comes off", async () => {
+    const { e, first, second } = await onTwoMatters();
+    e.esignature.void(attorney, "m1", first.envelope.id, "file is under a protective order");
+    e.documents.setHighSensitivity(second.doc.id, false);
+    expect(e.esignature.listOnHold(attorney).map((x) => x.matterId)).toEqual(["m2"]);
+  });
+
+  it("is served at /api/esignature/on-hold, and Home reads it only where e-signature is set up", async () => {
+    const { e, first } = await onTwoMatters();
+    const auth = new AuthService();
+    auth.createUser({ username: "pat", password: "correct-horse", role: "paralegal", actorId: "p1" });
+    auth.createUser({ username: "rita", password: "correct-horse", role: "receptionist", actorId: "r1" });
+    const server = createReviewServer(new ReviewGateService(new WorkProductStore()), auth, { esignature: e.esignature, auditLog: e.auditLog });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const cookie = async (username: string) =>
+        (await fetch(`${base}/api/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password: "correct-horse" }) })).headers
+          .get("set-cookie")!
+          .split(";")[0]!;
+      const held = await fetch(`${base}/api/esignature/on-hold`, { headers: { Cookie: await cookie("pat") } });
+      expect(held.status).toBe(200);
+      expect(((await held.json()) as { id: string }[]).map((x) => x.id)).toEqual([first.envelope.id]);
+      expect((await fetch(`${base}/api/esignature/on-hold`, { headers: { Cookie: await cookie("rita") } })).status).toBe(403);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    const js = readFileSync(new URL("../src/review-ui/public/app.js", import.meta.url), "utf8");
+    expect(js).toMatch(/capabilities\?\.esignature === false \? null : tryApi\("\/api\/esignature\/on-hold"\)/);
+    expect(js).toMatch(/openMatterIn\("signatures", e\.matterId\)/);
   });
 });

@@ -268,6 +268,42 @@ export class ESignatureService {
   }
 
   /**
+   * Every request still out for signature that's on hold, across the
+   * matters the caller can open, oldest first — for Home's "Needs your
+   * attention". A hold only shows on the Signatures panel otherwise, and
+   * the signer waiting on a link that won't open is told nothing about
+   * why. A matter the caller can't reach is left out without a word, as
+   * in the receivables list, and a request made from a high-sensitivity
+   * item is left out for anyone outside the tier, as in `listByMatter`.
+   * Checked with `permits()`, not `authorize()`: a list across matters
+   * would otherwise write a denial to the audit log per row.
+   */
+  listOnHold(actor: Actor): EnvelopeSummary[] {
+    requireSigningRole(actor);
+    const reach = new Map<string, { file: boolean; tier: boolean }>();
+    const reachOf = (matterId: string) => {
+      let r = reach.get(matterId);
+      if (!r) {
+        r = {
+          file: this.#accessControl.permits(actor, matterId, "case_file"),
+          tier: this.#accessControl.permits(actor, matterId, "high_sensitivity"),
+        };
+        reach.set(matterId, r);
+      }
+      return r;
+    };
+    return this.#store
+      .listAll()
+      .filter((e) => e.status === "sent" && this.#isHeld(e))
+      .filter((e) => {
+        const r = reachOf(e.matterId);
+        return r.file && (r.tier || !this.#marks(e).highSensitivity);
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map((e) => this.#summarize(e));
+  }
+
+  /**
    * How many requests still out for signature were made from this file or
    * draft — the ones a mark just put on hold. For the marking routes to
    * say so; reads only.

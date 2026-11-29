@@ -2309,6 +2309,21 @@ marks *live*, so nothing on the envelope has to be kept in step:
   with `signatureRequestsOnHold` when they put any on hold, and the
   toast says so. The confirm boxes for marking a file or draft mention
   it too.
+- *Home.* A hold used to show only on the Signatures panel, one matter
+  at a time, so a request could sit held until someone happened to open
+  that matter, with the signer holding a link that wouldn't open.
+  `listOnHold()` (`GET /api/esignature/on-hold`) lists every pending
+  request on hold across the matters the caller can reach, oldest first,
+  and Home's "Needs your attention" shows them, after deadlines and
+  refunds owed, with "Open in Signatures" landing on that matter. It
+  checks with `permits()`, so a list across matters writes no denial
+  per row, and leaves out a request from a high-sensitivity item for
+  anyone outside the tier, as the panel does. Paralegal/attorney only.
+  Home asks for it only where e-signature is set up. Verified live: a
+  protective-order hold on the demo matter showed on Home for an
+  attorney and the assigned paralegal, at desktop and phone width. The
+  button opened that matter's requests with the hold stamp. With no
+  `PUBLIC_BASE_URL`, Home made no e-signature request at all.
 - *The tier.* A request made from a high-sensitivity file or draft is
   left out of the Signatures list and the matter timeline for anyone
   outside the tier. Asking for it by id, or for its signed copy,

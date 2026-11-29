@@ -5017,7 +5017,7 @@ async function loadHome() {
   const isAttorney = currentRole === "attorney";
   const canDraft = isAttorney || currentRole === "paralegal";
 
-  const [pending, conflicts, upcoming, cases, myHours, announcements, schedule, clock, outstanding, emailTransport, unapplied] = await Promise.all([
+  const [pending, conflicts, upcoming, cases, myHours, announcements, schedule, clock, outstanding, emailTransport, unapplied, heldSignatures] = await Promise.all([
     isAttorney ? tryApi("/api/work-products?status=pending_review") : null,
     isAttorney ? tryApi("/api/deadlines/conflicts") : null,
     isAttorney ? tryApi("/api/deadlines/upcoming?withinDays=14") : null,
@@ -5029,6 +5029,8 @@ async function loadHome() {
     canDraft ? tryApi("/api/invoices/outstanding") : null,
     canDraft ? tryApi("/api/invoices/email-transport") : null,
     canDraft ? tryApi("/api/invoices/unapplied-receipts") : null,
+    // Only where e-signature is set up; otherwise the route is a 404.
+    canDraft ? capabilitiesReady.then(() => (capabilities?.esignature === false ? null : tryApi("/api/esignature/on-hold"))) : null,
   ]);
 
   renderGettingStarted({ isAttorney, cases, emailTransport });
@@ -5098,6 +5100,21 @@ async function loadHome() {
        <div class="meta-tight">${escapeHtml(unappliedReasonText(r))}</div>`,
     );
     const open = mkButton("Open in Invoices", () => goToPanel("invoices"));
+    row.appendChild(document.createElement("br"));
+    row.appendChild(open);
+    attention.appendChild(row);
+  }
+  // A signer outside the firm is waiting on a link that won't open, and is
+  // told nothing about why; only the Signatures panel says so otherwise.
+  for (const e of (heldSignatures || []).slice(0, 3)) {
+    const who = e.signers.filter((s) => s.status === "pending").map((s) => s.name).join(", ");
+    const row = listRow(
+      `<strong>Signature request on hold: ${escapeHtml(e.title)}</strong>
+       <span class="badge pending_review">on hold</span>
+       <div class="meta-tight">Matter ${escapeHtml(e.matterId)} · sent ${escapeHtml(new Date(e.createdAt).toLocaleDateString())}${who ? ` · waiting: ${escapeHtml(who)}` : ""}</div>
+       <div class="meta-tight">${escapeHtml(signatureHoldExplanation(e.onHold || []))}</div>`,
+    );
+    const open = mkButton("Open in Signatures", () => openMatterIn("signatures", e.matterId));
     row.appendChild(document.createElement("br"));
     row.appendChild(open);
     attention.appendChild(row);

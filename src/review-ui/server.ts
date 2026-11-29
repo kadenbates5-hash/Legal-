@@ -2415,6 +2415,10 @@ async function handleESignatureRequest(
   onMutated?: () => void,
 ): Promise<void> {
   const segments = pathSegments(url, /^\/api\/esignature\/?/);
+  if (segments.length === 1 && segments[0] === "on-hold" && req.method === "GET") {
+    sendJson(res, 200, esignature.listOnHold(actor));
+    return;
+  }
   if (segments[0] !== "matters" || !segments[1]) {
     sendJson(res, 404, { error: "not found" });
     return;
