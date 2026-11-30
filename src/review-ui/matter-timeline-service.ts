@@ -198,6 +198,8 @@ export class MatterTimelineService {
     }
 
     for (const message of this.#clientMessages?.listForMatter(matterId) ?? []) {
+      // A message in the tier is left out of the thread for anyone outside it, and so off this list too.
+      if (message.highSensitivity && !seesTier) continue;
       items.push({
         at: message.sentAt,
         kind: "client_message",

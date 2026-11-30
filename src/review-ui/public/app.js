@@ -1031,39 +1031,76 @@ async function loadMyMatters() {
 /* ===== Client/firm message thread — shared by the client's My Matters
    panel and staff's Cases panel, since both read and write the same
    thread through the same /api/client-messages route. */
-function renderMessageThread(messages) {
+function renderMessageThread(messages, { staff = false } = {}) {
   if (messages.length === 0) return '<li class="static empty">No messages yet.</li>';
   return messages
     .map(
       (m) => `<li class="static">
         <span class="badge">${escapeHtml(m.authorRole)}</span>
+        ${m.highSensitivity ? '<span class="badge rejected">high sensitivity</span>' : ""}
         <span class="meta-xs">${new Date(m.sentAt).toLocaleString()}</span>
         <div class="mt-xs">${escapeHtml(m.body)}</div>
+        ${staff && !m.highSensitivity ? `<div class="actions mt-sm"><button class="btn" data-mark-message="${escapeHtml(m.id)}">Mark high sensitivity</button></div>` : ""}
       </li>`,
     )
     .join("");
 }
 
-async function loadMessageThread(matterId, listElementId) {
+/*
+ * Staff see the high-sensitivity tier's mark on a message and can put one
+ * in it; the client's own thread never shows the mark (the server leaves
+ * it off their copy). Marking takes a message away from any colleague on
+ * the matter outside the tier, so it asks first.
+ */
+async function loadMessageThread(matterId, listElementId, { staff = false } = {}) {
+  const list = document.getElementById(listElementId);
   try {
     const messages = await api(`/api/client-messages/matters/${encodeURIComponent(matterId)}`);
-    document.getElementById(listElementId).innerHTML = renderMessageThread(messages);
+    list.innerHTML = renderMessageThread(messages, { staff });
+    for (const btn of list.querySelectorAll("[data-mark-message]")) {
+      btn.addEventListener("click", async () => {
+        if (
+          !confirm(
+            "Restrict this message to the high-sensitivity tier? Only attorneys, and paralegals an attorney has granted that tier, will see it in the firm's copy of the thread. The client still sees it. This can't be undone.",
+          )
+        ) {
+          return;
+        }
+        showError("");
+        try {
+          await api(`/api/client-messages/matters/${encodeURIComponent(matterId)}/${encodeURIComponent(btn.dataset.markMessage)}/high-sensitivity`, {
+            method: "POST",
+            body: "{}",
+          });
+          await loadMessageThread(matterId, listElementId, { staff });
+          showToast("Message restricted to the high-sensitivity tier.", "success");
+        } catch (err) {
+          showError(err.message);
+        }
+      });
+    }
   } catch (err) {
     // Not every role reaches this thread (e.g. no grant yet) — the card
     // just shows nothing rather than an error breaking the rest of the panel.
-    document.getElementById(listElementId).innerHTML = '<li class="static empty">No messages yet.</li>';
+    list.innerHTML = '<li class="static empty">No messages yet.</li>';
   }
 }
 
-async function sendMessage(matterId, inputId, listElementId) {
+async function sendMessage(matterId, inputId, listElementId, { staff = false, restrictBoxId = null } = {}) {
   showError("");
   const input = document.getElementById(inputId);
   const body = input.value.trim();
   if (!body) return;
+  const restrictBox = restrictBoxId ? document.getElementById(restrictBoxId) : null;
+  const highSensitivity = Boolean(restrictBox?.checked);
   try {
-    await api(`/api/client-messages/matters/${encodeURIComponent(matterId)}`, { method: "POST", body: JSON.stringify({ body }) });
+    await api(`/api/client-messages/matters/${encodeURIComponent(matterId)}`, {
+      method: "POST",
+      body: JSON.stringify(highSensitivity ? { body, highSensitivity } : { body }),
+    });
     input.value = "";
-    await loadMessageThread(matterId, listElementId);
+    if (restrictBox) restrictBox.checked = false;
+    await loadMessageThread(matterId, listElementId, { staff });
   } catch (err) {
     showError(err.message);
   }
@@ -2758,6 +2795,7 @@ async function loadCaseDetail(matterId) {
           <label class="field grow">Reply <input id="caseMessageBody" type="text" maxlength="10000" placeholder="Type a message…" /></label>
           <button class="btn primary" id="caseMessageSend">Send</button>
         </div>
+        <label class="field checkbox"><input id="caseMessageHighSensitivity" type="checkbox" /> Cooperating witness or informant matters — restrict this message to the high-sensitivity tier (the client still sees it)</label>
       </div>
       <div class="card">
         <h3>Timeline</h3>
@@ -2767,12 +2805,13 @@ async function loadCaseDetail(matterId) {
     `;
 
     loadMatterTimeline(matterId);
-    await loadMessageThread(matterId, "caseMessageThread");
+    const staffThread = { staff: true, restrictBoxId: "caseMessageHighSensitivity" };
+    await loadMessageThread(matterId, "caseMessageThread", staffThread);
     document.getElementById("caseMessageSend").addEventListener("click", () =>
-      sendMessage(matterId, "caseMessageBody", "caseMessageThread"),
+      sendMessage(matterId, "caseMessageBody", "caseMessageThread", staffThread),
     );
     document.getElementById("caseMessageBody").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") sendMessage(matterId, "caseMessageBody", "caseMessageThread");
+      if (e.key === "Enter") sendMessage(matterId, "caseMessageBody", "caseMessageThread", staffThread);
     });
 
     if (currentRole === "attorney") {
@@ -3681,9 +3720,9 @@ async function loadOnCall() {
     }
     // Later weeks of each repeating shift still on the list, so a row can say how many follow it.
     const laterWeeks = (shift) => shifts.filter((s) => shift.seriesId && s.seriesId === shift.seriesId && s.startsAt > shift.startsAt).length;
-    // A pattern several people share, as listed.
-    const takesTurns = (shift) =>
-      Boolean(shift.seriesId) && new Set(shifts.filter((s) => s.seriesId === shift.seriesId).map((s) => s.actorId)).size > 1;
+    // A pattern several people share. Recorded on the shift, since one
+    // person's pattern with a week handed over has two people in it too.
+    const takesTurns = (shift) => shift.rotation === true;
     list.innerHTML = "";
     if (shifts.length === 0) {
       list.innerHTML = '<li class="static empty">Nobody is on the rota, so urgent calls page only the people the server lists.</li>';

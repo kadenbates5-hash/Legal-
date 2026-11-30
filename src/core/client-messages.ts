@@ -26,13 +26,37 @@ export interface ClientMessage {
   authorRole: "attorney" | "paralegal" | "client";
   body: string;
   sentAt: string;
+  /**
+   * In the high-sensitivity tier (core/high-sensitivity.ts): a client
+   * often writes about the very thing the tier protects ("I met the agent
+   * again about the deal"). Staff outside the tier don't see the message;
+   * the client's own thread is unchanged, since they wrote or were sent
+   * it. Set by staff only, when sending or afterwards, and never taken
+   * off.
+   */
+  highSensitivity?: true;
+}
+
+/** A refused change to a client message: one that isn't on that matter. */
+export class ClientMessageError extends Error {
+  readonly kind = "not_found" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "ClientMessageError";
+  }
 }
 
 export class ClientMessageStore {
   #byId = new Map<string, ClientMessage>();
   #nextId = 1;
 
-  post(params: { matterId: string; authorId: string; authorRole: ClientMessage["authorRole"]; body: string }): ClientMessage {
+  post(params: {
+    matterId: string;
+    authorId: string;
+    authorRole: ClientMessage["authorRole"];
+    body: string;
+    highSensitivity?: boolean;
+  }): ClientMessage {
     const body = checkedMessageBody(params.body);
     const message: ClientMessage = {
       id: `cmsg_${this.#nextId++}`,
@@ -41,16 +65,31 @@ export class ClientMessageStore {
       authorRole: params.authorRole,
       body,
       sentAt: new Date().toISOString(),
+      ...(params.highSensitivity === true ? { highSensitivity: true as const } : {}),
     };
     this.#byId.set(message.id, message);
-    return message;
+    return { ...message };
+  }
+
+  get(id: string): ClientMessage | undefined {
+    const message = this.#byId.get(id);
+    return message ? { ...message } : undefined;
+  }
+
+  /** Puts a message in the high-sensitivity tier. Marking twice is harmless; there's no unmarking. */
+  markHighSensitivity(id: string): ClientMessage {
+    const message = this.#byId.get(id);
+    if (!message) throw new ClientMessageError(`no client message '${id}'`);
+    message.highSensitivity = true;
+    return { ...message };
   }
 
   /** Oldest first — a thread reads top-to-bottom like any chat. */
   listForMatter(matterId: string): ClientMessage[] {
     return [...this.#byId.values()]
       .filter((m) => m.matterId === matterId)
-      .sort((a, b) => a.sentAt.localeCompare(b.sentAt) || a.id.localeCompare(b.id));
+      .sort((a, b) => a.sentAt.localeCompare(b.sentAt) || a.id.localeCompare(b.id))
+      .map((m) => ({ ...m }));
   }
 
   toSnapshot(): ClientMessage[] {

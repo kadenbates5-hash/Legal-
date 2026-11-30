@@ -580,8 +580,33 @@ design.
   marked the other entry from its button. Back outside the tier, the
   list was empty. Checked at desktop and phone width with no errors.
 
-Still not covered: client messages, which the client writes and reads
-on the same thread.
+- *Client messages.* A client often writes about the very thing the
+  tier protects ("I met the agent again about the deal"), and every
+  paralegal on the matter read the thread. `ClientMessage.highSensitivity`
+  puts one message in the tier. Staff mark it from the Cases panel's
+  thread ("Mark high sensitivity" on each message), or send a reply
+  marked with the checkbox under the box. Anyone on staff who can reach
+  the matter may, since marking only narrows who reads it. It's audited
+  as `client_message_marked_high_sensitivity` (with no text), and like a
+  draft it can't be taken out. Staff outside the tier don't see the
+  message in the thread or the matter timeline, and asking about one by
+  id goes through `authorize()`. The client's own thread is unchanged,
+  since they wrote it or were sent it. Their copy never carries the
+  mark, and a client can't set it: the tier decides who at the firm
+  reads something, which isn't the client's to choose.
+  `POST /api/client-messages/matters/:m/:id/high-sensitivity`;
+  `highSensitivity` on the post route. `test/high-sensitivity-messages.test.ts`
+  pins each path, over HTTP too. Verified live: a client posted two
+  messages and an attorney marked one from the Cases panel and sent a
+  marked reply. The paralegal on the matter without the tier saw only
+  the ordinary message, in the thread and the timeline. The client's
+  thread showed all three, with no badge or button, at desktop and phone
+  width with no errors.
+
+Every item the tier was meant to cover is now covered: documents,
+drafts, matter parties, restricted notes, logged time (and the bills
+made from it), signature requests from a marked item, and client
+messages.
 
 `src/core/document-store.ts` — `DocumentStore`, a registry of uploaded
 case documents (a contract, exhibit, or scanned form a paralegal names and
@@ -1774,7 +1799,12 @@ record of who's on call, kept in Docket and set from the Schedule panel.
   account, nobody can be listed twice, a rotation is at most 12 people,
   and there must be at least as many weeks as people, so everyone gets a
   turn. All of it is checked before anything is added. The audit entry
-  for each week names whose it is and the turn order.
+  for each week names whose it is and the turn order. Each week of a
+  rotation carries `rotation: true`, which is what the "taking turns"
+  badge reads. It first worked it out from how many people were in the
+  pattern, so one person's weekly pattern with a week handed over
+  showed as a rotation, and its remove button spoke of "everyone's
+  turns".
 - *Handing a shift over.* "Hand over…" on any shift opens a picker
   inline (`POST /api/on-call/:id/hand-over` `{ actorId }`,
   attorney-only, audited `on_call_shift_handed_over`). Before the shift
@@ -4459,6 +4489,10 @@ the one client-adjacent surface with a `POST`, since unlike
 `/api/client-portal/*` this one is genuinely bidirectional. 404s if no
 `ClientMessagingService` was passed to `createReviewServer`.
 
+Staff can put one message in the high-sensitivity tier, which hides it
+from colleagues outside the tier but never from the client; see
+"Client messages" under "The high-sensitivity tier".
+
 What this doesn't do: attachments, read receipts, or replacing a phone
 call for anything urgent — the client-facing copy says so. It also
 doesn't route through email or any notification; a client or a staff
@@ -5142,10 +5176,6 @@ above). Still open:
   two-factor authentication, and adding/disabling users after the
   one-time boot-time seed are all built (see "Real authentication"
   above)
-- The high-sensitivity tier covers documents, drafts, matter parties,
-  a matter's restricted notes, logged time and signature requests made
-  from a marked item (see "The high-sensitivity tier" above). Client
-  messages can't be placed in it yet
 - A normalized relational schema for the Postgres adapter, if this ever
   needs to scale past what one JSON blob per deployment comfortably
   handles (see "Persistence" above) — a bigger redesign, deliberately not

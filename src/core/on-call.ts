@@ -59,6 +59,13 @@ export interface OnCallShift {
   seriesId?: string;
   /** Who had this shift before it was handed over (`handOver`). */
   handedOverFrom?: string;
+  /**
+   * Added as a rotation: several people taking the weeks in turn. Kept
+   * on the shift rather than worked out from who's in the series, since a
+   * one-person pattern with a week handed over has two people in it and
+   * still isn't a rotation.
+   */
+  rotation?: true;
   createdBy: string;
   createdAt: string;
 }
@@ -133,7 +140,7 @@ export class OnCallRota {
         },
         now,
       );
-      shifts.push(seriesId ? { ...shift, seriesId } : shift);
+      shifts.push(seriesId ? { ...shift, seriesId, ...(people.length > 1 ? { rotation: true as const } : {}) } : shift);
     }
     for (const shift of shifts) this.#shifts.set(shift.id, shift);
     return shifts.map((s) => ({ ...s }));
@@ -169,6 +176,7 @@ export class OnCallRota {
       endsAt: shift.endsAt,
       ...(shift.note ? { note: shift.note } : {}),
       ...(shift.seriesId ? { seriesId: shift.seriesId } : {}),
+      ...(shift.rotation ? { rotation: true as const } : {}),
       handedOverFrom: shift.actorId,
       createdBy: by,
       createdAt: now.toISOString(),

@@ -52,6 +52,7 @@ import { TimeClockError, type BucketKind } from "../core/time-clock.js";
 import { InvoicingError, type LineItemSource, type PaymentMethod } from "../core/invoicing.js";
 import { PayrollError } from "../core/payroll.js";
 import { BillingHoursError } from "../core/billing-hours.js";
+import { ClientMessageError } from "../core/client-messages.js";
 import { TrustAccountingError, type TrustEntryType } from "../core/trust-ledger.js";
 import { EsignatureError } from "../core/esignature.js";
 import { ProtectiveOrderError } from "../core/protective-order.js";
@@ -445,6 +446,7 @@ function errorStatus(err: unknown): number {
   if (err instanceof PayrollError) return 400;
   // "This time is billed on an invoice" is the record saying no.
   if (err instanceof BillingHoursError) return err.kind === "conflict" ? 409 : 404;
+  if (err instanceof ClientMessageError) return 404;
   if (err instanceof OnCallError) return { invalid: 400, not_found: 404, conflict: 409 }[err.kind];
   if (err instanceof TimeClockError) {
     // The error says which it is; "already clocked in" / "already posted"
@@ -3029,8 +3031,16 @@ async function handleClientMessagingRequest(
 
   if (segments.length === 2 && req.method === "POST") {
     const body = await readJsonBody(req);
-    const result = clientMessaging.post(actor, matterId, String(body["body"] ?? ""));
+    const result = clientMessaging.post(actor, matterId, String(body["body"] ?? ""), {
+      highSensitivity: body["highSensitivity"] === true,
+    });
     sendJson(res, 200, result);
+    onMutated?.();
+    return;
+  }
+
+  if (segments.length === 4 && segments[3] === "high-sensitivity" && req.method === "POST") {
+    sendJson(res, 200, clientMessaging.markHighSensitivity(actor, matterId, segments[2]!));
     onMutated?.();
     return;
   }
