@@ -270,6 +270,7 @@ export class SearchService {
     /* --- logged time: often where the description of what happened lives --- */
     for (const entry of this.#billingHours.listAll()) {
       if (!canSee(entry.matterId, "billing_internal")) continue;
+      if (entry.highSensitivity && !seesTier(entry.matterId)) continue;
       const score = scoreText(entry.description, phrase, words, 2);
       if (score === 0) continue;
       hits.push({

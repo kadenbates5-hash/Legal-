@@ -531,7 +531,41 @@ design.
   read the notes and found the matter, with the notes in no result. The
   state file held the notes only on the record.
 
-Still not covered: client messages and logged time.
+- *Logged time.* A time entry's description is often where the
+  cooperation work is written down ("proffer prep with CI-14"), and
+  every paralegal on the matter read it, Search found it, and it was
+  copied onto invoice lines. `BillingHoursEntry.highSensitivity` puts
+  one entry in the tier. Anyone who can reach the matter marks it, with
+  the Billing panel's checkbox when logging or "Mark high sensitivity"
+  afterwards. Audited as `billing_hours_marked_high_sensitivity`, with
+  no description in the entry. Like a draft, it can't be taken out
+  again. For anyone outside the tier:
+  - The Billing panel's matter list and "My hours" leave the entry out,
+    and deleting it by id goes through `authorize()`. Search neither
+    matches nor shows it.
+  - It can't be billed. "Add logged time" skips it, so only someone in
+    the tier puts it on a bill. An invoice with a line made from marked
+    time is in the tier itself: left out of the matter's invoices, the
+    receivables list and the timeline, and refused by id (preview, PDF,
+    edits and payments go through `authorize()`). That's read live from
+    the entries (`billsRestrictedTime()`), so marking time already on a
+    bill takes the bill in too.
+  - The client-file export keeps the entry's date and hours, which are
+    what the bill rests on, but not its description
+    (`timeEntriesWithheldForHighSensitivity`), and its notice says so.
+  - Payroll, analytics and the client portal don't read descriptions,
+    and the client gets the bill an attorney sends, as written.
+  `POST /api/billing-hours/matters/:m/:id/high-sensitivity`;
+  `highSensitivity` on the log route. `test/high-sensitivity-time.test.ts`
+  pins each path, over HTTP too. Verified live: an attorney logged a
+  restricted entry and an ordinary one, and billed both. A paralegal on
+  the matter without the tier saw only the ordinary entry and no
+  invoice. Once granted the tier, they saw both, plus the invoice, and
+  marked the other entry from its button. Back outside the tier, the
+  list was empty. Checked at desktop and phone width with no errors.
+
+Still not covered: client messages, which the client writes and reads
+on the same thread.
 
 `src/core/document-store.ts` — `DocumentStore`, a registry of uploaded
 case documents (a contract, exhibit, or scanned form a paralegal names and
@@ -5062,9 +5096,9 @@ above). Still open:
   one-time boot-time seed are all built (see "Real authentication"
   above)
 - The high-sensitivity tier covers documents, drafts, matter parties,
-  a matter's restricted notes and signature requests made from a marked
-  item (see "The high-sensitivity tier" above). Client messages and
-  logged time can't be placed in it yet
+  a matter's restricted notes, logged time and signature requests made
+  from a marked item (see "The high-sensitivity tier" above). Client
+  messages can't be placed in it yet
 - A normalized relational schema for the Postgres adapter, if this ever
   needs to scale past what one JSON blob per deployment comfortably
   handles (see "Persistence" above) — a bigger redesign, deliberately not

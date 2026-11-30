@@ -3700,7 +3700,36 @@ function renderBillingEntries(listId, entries, { showActorId }) {
     li.classList.add("static");
     li.innerHTML = `${showActorId ? `<strong>${escapeHtml(entry.actorId)}</strong> ` : ""}<span class="badge">${escapeHtml(entry.date)}</span>
       <span class="badge confirmed">${entry.hours}h</span>
+      ${entry.highSensitivity ? '<span class="badge rejected">high sensitivity</span>' : ""}
       <div class="mt-xs">${escapeHtml(entry.description)}</div>`;
+    if (!entry.highSensitivity) {
+      const actions = document.createElement("div");
+      actions.className = "actions mt-sm";
+      actions.appendChild(
+        mkButton("Mark high sensitivity", async () => {
+          if (
+            !confirm(
+              "Restrict this time entry to the high-sensitivity tier? Only attorneys, and paralegals an attorney has granted that tier, will see it or be able to bill it, and any invoice it's already on goes into the tier too. This can't be undone.",
+            )
+          ) {
+            return;
+          }
+          showError("");
+          try {
+            await api(`/api/billing-hours/matters/${encodeURIComponent(entry.matterId)}/${encodeURIComponent(entry.id)}/high-sensitivity`, {
+              method: "POST",
+              body: "{}",
+            });
+            await loadBillingMatter();
+            await loadMyBillingHours();
+            showToast("Time entry restricted to the high-sensitivity tier.", "success");
+          } catch (err) {
+            showError(err.message);
+          }
+        }),
+      );
+      li.appendChild(actions);
+    }
     list.appendChild(li);
   }
   if (entries.length === 0) {
@@ -3720,13 +3749,15 @@ document.getElementById("logBillingHours").addEventListener("click", async () =>
     const date = document.getElementById("billingDate").value;
     const hours = Number(document.getElementById("billingHoursValue").value);
     const description = document.getElementById("billingDescription").value.trim();
+    const highSensitivity = document.getElementById("billingHighSensitivity").checked;
     if (!matterId || !date || !hours || !description) return;
     await api(`/api/billing-hours/matters/${encodeURIComponent(matterId)}`, {
       method: "POST",
-      body: JSON.stringify({ date, hours, description }),
+      body: JSON.stringify({ date, hours, description, highSensitivity }),
     });
     document.getElementById("billingHoursValue").value = "";
     document.getElementById("billingDescription").value = "";
+    document.getElementById("billingHighSensitivity").checked = false;
     await loadBillingMatter();
     await loadMyBillingHours();
     showToast("Hours logged.", "success");

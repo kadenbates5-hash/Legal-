@@ -19,13 +19,31 @@ export interface BillingHoursEntry {
   hours: number;
   description: string;
   loggedAt: string;
+  /**
+   * In the high-sensitivity tier (core/high-sensitivity.ts): the
+   * description says what the work was, and for cooperation work that's
+   * who and when ("proffer prep with CI-14"). Set when the time is logged
+   * or afterwards, by anyone who can reach the matter, and never taken off
+   * — like a draft's mark. Someone outside the tier doesn't see the entry.
+   */
+  highSensitivity?: true;
+}
+
+/**
+ * Whether any of these invoice lines bills time in the high-sensitivity
+ * tier. Read live from the entries, so marking time that's already on a
+ * bill takes the bill into the tier too: its lines repeat the entries'
+ * descriptions.
+ */
+export function billsRestrictedTime(lines: readonly { sourceEntryId?: string | undefined }[], store: BillingHoursStore): boolean {
+  return lines.some((l) => l.sourceEntryId !== undefined && store.get(l.sourceEntryId)?.highSensitivity === true);
 }
 
 export class BillingHoursStore {
   #byId = new Map<string, BillingHoursEntry>();
   #nextId = 1;
 
-  log(params: { matterId: string; actorId: string; date: string; hours: number; description: string }): BillingHoursEntry {
+  log(params: { matterId: string; actorId: string; date: string; hours: number; description: string; highSensitivity?: boolean }): BillingHoursEntry {
     if (!Number.isFinite(params.hours) || params.hours <= 0) {
       throw new Error("hours must be a positive number");
     }
@@ -53,9 +71,18 @@ export class BillingHoursStore {
       hours: params.hours,
       description: params.description.trim(),
       loggedAt: new Date().toISOString(),
+      ...(params.highSensitivity === true ? { highSensitivity: true as const } : {}),
     };
     this.#byId.set(entry.id, entry);
     return entry;
+  }
+
+  /** Puts an entry in the high-sensitivity tier. Marking twice is harmless; there's no unmarking. */
+  markHighSensitivity(id: string): BillingHoursEntry {
+    const entry = this.#byId.get(id);
+    if (!entry) throw new Error(`no billing entry '${id}'`);
+    entry.highSensitivity = true;
+    return { ...entry };
   }
 
   get(id: string): BillingHoursEntry | undefined {

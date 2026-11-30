@@ -2,7 +2,7 @@ import { AccessDeniedError, type Actor } from "../core/types.js";
 import { todayIn } from "../core/calendar-date.js";
 import type { AccessControl } from "../core/access-control.js";
 import type { AuditLog } from "../core/audit.js";
-import type { BillingHoursStore } from "../core/billing-hours.js";
+import { billsRestrictedTime, type BillingHoursStore } from "../core/billing-hours.js";
 import type { TrustLedger } from "../core/trust-ledger.js";
 import {
   InvoicingError,
@@ -167,6 +167,7 @@ export class InvoicingService {
       } catch {
         continue;
       }
+      if (!this.#listable(actor, invoice)) continue;
       const daysOverdue = invoice.dueDate && invoice.dueDate < today ? daysBetween(invoice.dueDate, today) : 0;
       const reminders = invoice.deliveries.filter((d) => d.kind === "reminder");
       rows.push({
@@ -187,13 +188,16 @@ export class InvoicingService {
   listForMatter(actor: Actor, matterId: string): InvoiceView[] {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    return this.#store.listByMatter(matterId).map((i) => this.#view(i));
+    return this.#store
+      .listByMatter(matterId)
+      .filter((i) => this.#listable(actor, i))
+      .map((i) => this.#view(i));
   }
 
   get(actor: Actor, matterId: string, invoiceId: string): InvoiceView {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    return this.#view(this.#requireOnMatter(matterId, invoiceId));
+    return this.#view(this.#requireReachable(actor, matterId, invoiceId));
   }
 
   createDraft(actor: Actor, matterId: string, params: { dueDate?: string; note?: string }): InvoiceView {
@@ -217,7 +221,7 @@ export class InvoicingService {
   ): InvoiceView {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     this.#store.addLineItem(invoice.id, params);
     return this.#view(invoice);
   }
@@ -225,7 +229,7 @@ export class InvoicingService {
   removeLineItem(actor: Actor, matterId: string, invoiceId: string, lineItemId: string): InvoiceView {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     this.#store.removeLineItem(invoice.id, lineItemId);
     return this.#view(invoice);
   }
@@ -240,8 +244,12 @@ export class InvoicingService {
   addTimeFromBillingHours(actor: Actor, matterId: string, invoiceId: string, hourlyRateCents: number): InvoiceView {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
-    const all = this.#billingHours.listByMatter(matterId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
+    // Time in the high-sensitivity tier is billed only by someone in it:
+    // its description goes onto the bill, and someone outside the tier
+    // doesn't see the entry at all.
+    const seesTier = this.#accessControl.permits(actor, matterId, "high_sensitivity");
+    const all = this.#billingHours.listByMatter(matterId).filter((e) => seesTier || !e.highSensitivity);
     if (all.length === 0) throw new InvoicingError(`no logged billable hours on matter '${matterId}'`);
 
     // Hours already billed on another live invoice are skipped rather
@@ -287,7 +295,7 @@ export class InvoicingService {
       throw new AccessDeniedError("sending an invoice to a client is attorney-only — a paralegal can prepare the draft");
     }
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#store.send(this.#requireOnMatter(matterId, invoiceId).id);
+    const invoice = this.#store.send(this.#requireReachable(actor, matterId, invoiceId).id);
     this.#audit(actor, matterId, "invoice_sent", `invoice=${invoice.number} totalCents=${this.#store.subtotal(invoice.id)}`);
     return this.#view(invoice);
   }
@@ -296,7 +304,7 @@ export class InvoicingService {
     requireLegalStaff(actor);
     if (actor.role !== "attorney") throw new AccessDeniedError("voiding an invoice is attorney-only");
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#store.void(this.#requireOnMatter(matterId, invoiceId).id, reason);
+    const invoice = this.#store.void(this.#requireReachable(actor, matterId, invoiceId).id, reason);
     this.#audit(actor, matterId, "invoice_voided", `invoice=${invoice.number} reason=${reason}`);
     return this.#view(invoice);
   }
@@ -313,7 +321,7 @@ export class InvoicingService {
     if (params.method === "trust_application") {
       throw new InvoicingError("applying trust funds must go through payFromTrust so the trust ledger is updated too");
     }
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     const payment = this.#store.recordPayment({
       invoiceId: invoice.id,
       amountCents: params.amountCents,
@@ -345,7 +353,7 @@ export class InvoicingService {
   ): Promise<InvoiceView> {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     const result = await this.#processor.charge({
       amountCents: params.amountCents,
       description: `Invoice ${invoice.number}`,
@@ -386,7 +394,7 @@ export class InvoicingService {
       );
     }
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
 
     // Check the invoice side before touching trust, so a rejected payment
     // can't leave an orphaned withdrawal behind.
@@ -439,7 +447,7 @@ export class InvoicingService {
   preview(actor: Actor, matterId: string, invoiceId: string): RenderedInvoice & { suggestedTo: string | undefined } {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     return { ...this.#render(invoice), suggestedTo: this.#clientEmail(matterId) };
   }
 
@@ -469,7 +477,7 @@ export class InvoicingService {
         "no email transport is configured — preview the invoice and send it from your own mail client instead",
       );
     }
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     if (invoice.status === "void") throw new InvoicingError(`invoice ${invoice.number} is void`);
     if (invoice.lineItems.length === 0) throw new InvoicingError("refusing to send an invoice with no line items");
 
@@ -537,7 +545,7 @@ export class InvoicingService {
     requireLegalStaff(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
     if (!this.#pdf) throw new InvoicingError("PDF rendering is not configured on this server");
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     const params = this.#renderParams(invoice);
     return {
       filename: invoicePdfFilename(invoice.number, params.matterTitle ?? invoice.matterId),
@@ -571,7 +579,7 @@ export class InvoicingService {
         "no email transport is configured — preview the invoice and send a reminder from your own mail client instead",
       );
     }
-    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    const invoice = this.#requireReachable(actor, matterId, invoiceId);
     if (invoice.status === "draft") throw new InvoicingError("send the invoice before reminding anyone about it");
     if (invoice.status === "void") throw new InvoicingError(`invoice ${invoice.number} is void`);
 
@@ -680,6 +688,28 @@ export class InvoicingService {
       totals: this.#store.totals(invoice.id),
       payments: this.#store.paymentsFor(invoice.id),
     };
+  }
+
+  /**
+   * An invoice billing time in the high-sensitivity tier (a line made
+   * from a marked time entry, read live, so marking time already on a
+   * bill takes the bill into the tier too). Its lines say what that work
+   * was, so staff outside the tier don't get it at all.
+   */
+  #isRestricted(invoice: Invoice): boolean {
+    return billsRestrictedTime(invoice.lineItems, this.#billingHours);
+  }
+
+  /** The invoice for a staff member, through `authorize()` for the tier when it bills restricted time, so a refusal is on the record. */
+  #requireReachable(actor: Actor, matterId: string, invoiceId: string): Invoice {
+    const invoice = this.#requireOnMatter(matterId, invoiceId);
+    if (this.#isRestricted(invoice)) this.#accessControl.authorize({ actor, matterId, category: "high_sensitivity" });
+    return invoice;
+  }
+
+  /** Whether a listing shows this invoice to `actor`: left out, without a word, for anyone outside the tier. */
+  #listable(actor: Actor, invoice: Invoice): boolean {
+    return !this.#isRestricted(invoice) || this.#accessControl.permits(actor, invoice.matterId, "high_sensitivity");
   }
 
   #requireOnMatter(matterId: string, invoiceId: string): Invoice {

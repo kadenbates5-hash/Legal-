@@ -1,3 +1,4 @@
+import { billsRestrictedTime, type BillingHoursStore } from "../core/billing-hours.js";
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AccessControl, FieldCategory } from "../core/access-control.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
@@ -110,6 +111,7 @@ export class MatterTimelineService {
   #trust: TrustLedger | undefined;
   #clientMessages: ClientMessageStore | undefined;
   #signatures: ESignatureStore | undefined;
+  #billingHours: BillingHoursStore | undefined;
   #nameFor: (actorId: string) => string | undefined;
 
   constructor(params: {
@@ -123,6 +125,8 @@ export class MatterTimelineService {
     trust?: TrustLedger;
     clientMessages?: ClientMessageStore;
     signatures?: ESignatureStore;
+    /** For leaving out, for anyone outside the high-sensitivity tier, an invoice that bills time in it. */
+    billingHours?: BillingHoursStore;
     /** A person's display name for "by Ada Brooks"; absent, entries just omit who. */
     nameFor?: (actorId: string) => string | undefined;
   }) {
@@ -136,6 +140,7 @@ export class MatterTimelineService {
     this.#trust = params.trust;
     this.#clientMessages = params.clientMessages;
     this.#signatures = params.signatures;
+    this.#billingHours = params.billingHours;
     this.#nameFor = params.nameFor ?? (() => undefined);
   }
 
@@ -231,6 +236,9 @@ export class MatterTimelineService {
     // ----- billing_internal: invoices, payments, trust
     if (this.#allowed(actor, matterId, "billing_internal")) {
       for (const invoice of this.#invoices?.listByMatter(matterId) ?? []) {
+        // An invoice billing time in the tier is left out of the Invoices
+        // panel for anyone outside it, and so off this list too.
+        if (this.#billingHours && !seesTier && billsRestrictedTime(invoice.lineItems, this.#billingHours)) continue;
         items.push({ at: invoice.createdAt, kind: "invoice", title: `Invoice ${invoice.number} drafted`, detail: undefined, panel: "invoices" });
         if (invoice.sentAt) {
           const total = this.#invoices!.totals(invoice.id).subtotalCents;

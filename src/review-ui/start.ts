@@ -687,6 +687,7 @@ const matterTimeline = new MatterTimelineService({
   trust: state.trustLedger,
   clientMessages: state.clientMessages,
   signatures: state.esignatures,
+  billingHours: state.billingHours,
   nameFor: (actorId) => state.auth.listUsers().find((u) => u.actorId === actorId)?.displayName,
 });
 
@@ -829,7 +830,7 @@ const staffSchedule = new StaffScheduleService(state.staffSchedule, {
 });
 
 /** Backs the "Billing" panel: billable hours logged by lawyers/paralegals against a matter. */
-const billingHours = new BillingHoursService({ accessControl: state.accessControl, store: state.billingHours });
+const billingHours = new BillingHoursService({ accessControl: state.accessControl, store: state.billingHours, auditLog: state.auditLog });
 
 /**
  * TLS is terminated upstream by a reverse proxy/load balancer, not by this

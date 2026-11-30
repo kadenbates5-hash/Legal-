@@ -62,7 +62,8 @@ export interface ClientFileExport {
   }[];
   documents: ExportedDocument[];
   researchReferences: SavedReference[];
-  billingHours: BillingHoursEntry[];
+  /** Logged time; an entry in the high-sensitivity tier keeps its date and hours, not what the work was. */
+  billingHours: (Omit<BillingHoursEntry, "description"> & { description: string | null; withheld?: string })[];
   trustLedger: { entries: TrustEntry[]; balanceCents: number };
   counts: Record<string, number>;
 }
@@ -73,7 +74,8 @@ const EXPORT_NOTICE =
   "lien applies — varies by jurisdiction. Review and withhold before producing this to anyone. The contents of any " +
   "document marked as protective-order material, and of any draft still carrying the protective-order flag, are " +
   "left out: producing them, even to the client, may break the order. So are the contents of anything in the " +
-  "high-sensitivity tier (cooperating witness or informant material), and the names of any party in that tier.";
+  "high-sensitivity tier (cooperating witness or informant material), the names of any party in that tier, the " +
+  "matter's restricted notes, and what was done in any logged time in that tier (its date and hours are kept).";
 
 export class ClientFileService {
   #accessControl: AccessControl;
@@ -143,7 +145,11 @@ export class ClientFileService {
     const withheldNotes = record?.restrictedNotes ? 1 : 0;
     const matter = record ? withoutRestrictedMaterial(record) : undefined;
     const researchReferences = this.#research.listByMatter(matterId);
-    const billingHours = this.#billing.listByMatter(matterId);
+    // The hours are the bill's basis; the description of time in the tier
+    // is the cooperation work itself ("proffer prep with CI-14").
+    const billingHours: ClientFileExport["billingHours"] = this.#billing
+      .listByMatter(matterId)
+      .map((e) => (e.highSensitivity ? { ...e, description: null, withheld: WITHHELD_HIGH_SENSITIVITY } : { ...e }));
     const trustEntries = this.#trust.listForMatter(matterId);
 
     const counts: Record<string, number> = {
@@ -161,6 +167,8 @@ export class ClientFileService {
     if (highSensitivity > 0) counts.withheldForHighSensitivity = highSensitivity;
     if (withheldParties > 0) counts.partiesWithheldForHighSensitivity = withheldParties;
     if (withheldNotes > 0) counts.restrictedNotesWithheld = withheldNotes;
+    const withheldTime = billingHours.filter((e) => e.withheld).length;
+    if (withheldTime > 0) counts.timeEntriesWithheldForHighSensitivity = withheldTime;
 
     this.#auditLog.append({
       actor,

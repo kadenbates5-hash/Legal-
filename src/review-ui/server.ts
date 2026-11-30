@@ -3390,8 +3390,15 @@ async function handleBillingHoursRequest(
       date: String(body["date"] ?? ""),
       hours: Number(body["hours"]),
       description: String(body["description"] ?? ""),
+      highSensitivity: body["highSensitivity"] === true,
     });
     sendJson(res, 200, result);
+    onMutated?.();
+    return;
+  }
+
+  if (segments.length === 4 && segments[3] === "high-sensitivity" && req.method === "POST") {
+    sendJson(res, 200, billingHours.markHighSensitivity(actor, matterId, segments[2]!));
     onMutated?.();
     return;
   }
