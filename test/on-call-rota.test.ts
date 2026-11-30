@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { MAX_ON_CALL_REPEAT_WEEKS, OnCallError, OnCallRota } from "../src/core/on-call.js";
@@ -425,5 +426,152 @@ describe("weekly repeats", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+/**
+ * A pattern per person, set up by hand, is how one week ends up with two
+ * people on it and the next with nobody. A rotation shares the weeks out
+ * in turn, and a week can be handed to someone else.
+ */
+describe("rotations", () => {
+  const NY = "America/New_York";
+  const friday = { startsAt: at("2026-12-04T23:00:00Z"), endsAt: at("2026-12-07T13:00:00Z"), createdBy: "a1" }; // Fri 6pm – Mon 8am, New York
+
+  it("gives the weeks out in turn, round again, as one pattern", () => {
+    const rota = new OnCallRota();
+    const weeks = rota.addRotation({ ...friday, actorIds: ["a1", "a2", "p1"] }, { weeks: 7, timeZone: NY }, NOW);
+    expect(weeks.map((s) => s.actorId)).toEqual(["a1", "a2", "p1", "a1", "a2", "p1", "a1"]);
+    expect(new Set(weeks.map((s) => s.seriesId)).size).toBe(1);
+    // Still the firm's 6pm each Friday, the pager reads whoever's turn it is.
+    expect(rota.onCallAt(at("2026-12-12T03:00:00Z")).map((s) => s.actorId)).toEqual(["a2"]);
+    expect(rota.onCallAt(at("2026-12-26T03:00:00Z")).map((s) => s.actorId)).toEqual(["a1"]);
+    // addWeekly is a rotation of one.
+    expect(new Set(rota.addWeekly({ ...friday, actorId: "a2" }, { weeks: 3 }, NOW).map((s) => s.actorId))).toEqual(new Set(["a2"]));
+  });
+
+  it("refuses a rotation where someone would get no turn, is listed twice, or the list is too long — adding nothing", () => {
+    const rota = new OnCallRota();
+    expect(() => rota.addRotation({ ...friday, actorIds: ["a1", "a2", "p1"] }, { weeks: 2 }, NOW)).toThrow("at least 3 weeks");
+    expect(() => rota.addRotation({ ...friday, actorIds: ["a1", "a2", "a1"] }, { weeks: 6 }, NOW)).toThrow("listed twice");
+    expect(() => rota.addRotation({ ...friday, actorIds: [] }, { weeks: 2 }, NOW)).toThrow("say who");
+    const many = Array.from({ length: 13 }, (_, i) => `x${i}`);
+    expect(() => rota.addRotation({ ...friday, actorIds: many }, { weeks: 26 }, NOW)).toThrow("at most 12 people");
+    expect(rota.toSnapshot()).toEqual([]);
+  });
+
+  it("hands a week over before it starts, keeping its place in the pattern", () => {
+    const rota = new OnCallRota();
+    const weeks = rota.addRotation({ ...friday, actorIds: ["a1", "a2"] }, { weeks: 4, timeZone: NY }, NOW);
+    const swapped = rota.handOver(weeks[1]!.id, "p1", "a1", NOW);
+    expect(swapped).toMatchObject({ id: weeks[1]!.id, actorId: "p1", handedOverFrom: "a2", seriesId: weeks[0]!.seriesId, startsAt: weeks[1]!.startsAt });
+    expect(rota.onCallAt(at("2026-12-12T03:00:00Z")).map((s) => s.actorId)).toEqual(["p1"]);
+    expect(() => rota.handOver(weeks[1]!.id, "p1", "a1", NOW)).toThrow("already their shift");
+    expect(() => rota.handOver("oncall_missing", "p1", "a1", NOW)).toThrow(OnCallError);
+  });
+
+  it("hands a shift over partway through: the first person's ends now and stays as the record", () => {
+    const rota = new OnCallRota();
+    const night = rota.add({ actorId: "a1", startsAt: at("2026-11-29T22:00:00Z"), endsAt: at("2026-11-30T08:00:00Z"), note: "weekend cover", createdBy: "a1" }, NOW);
+    const midway = at("2026-11-30T02:00:00Z");
+    const taken = rota.handOver(night.id, "a2", "a1", midway);
+    expect(taken).toMatchObject({ actorId: "a2", startsAt: midway.toISOString(), endsAt: night.endsAt, handedOverFrom: "a1", note: "weekend cover" });
+    expect(taken.id).not.toBe(night.id);
+    expect(rota.get(night.id)).toMatchObject({ actorId: "a1", endsAt: midway.toISOString() });
+    // Who was on call when: Ada before 2am, Ben after.
+    expect(rota.onCallAt(at("2026-11-30T01:00:00Z")).map((s) => s.actorId)).toEqual(["a1"]);
+    expect(rota.onCallAt(at("2026-11-30T03:00:00Z")).map((s) => s.actorId)).toEqual(["a2"]);
+    // An ended shift can't be handed over.
+    expect(() => rota.handOver(night.id, "p1", "a1", at("2026-11-30T03:00:00Z"))).toThrow("already ended");
+  });
+
+  it("ends a shift under way rather than removing it, and removes one that hasn't started", () => {
+    const rota = new OnCallRota();
+    const night = rota.add({ actorId: "a1", startsAt: at("2026-11-29T22:00:00Z"), endsAt: at("2026-11-30T08:00:00Z"), createdBy: "a1" }, NOW);
+    const later = rota.add({ actorId: "a2", startsAt: at("2026-12-01T22:00:00Z"), endsAt: at("2026-12-02T08:00:00Z"), createdBy: "a1" }, NOW);
+    expect(rota.remove(night.id, NOW).endsAt).toBe(NOW.toISOString());
+    expect(rota.get(night.id)?.endsAt).toBe(NOW.toISOString());
+    expect(rota.onCallAt(NOW)).toEqual([]);
+    expect(rota.listFrom(NOW).map((s) => s.id)).toEqual([later.id]);
+    rota.remove(later.id, NOW);
+    expect(rota.get(later.id)).toBeUndefined();
+  });
+
+  it("through the service: turns by actor id, hand-over checked and audited, attorney-only", () => {
+    const { svc, auditLog, rota } = service();
+    const input = { actorIds: ["a1", "a2"], startsAt: "2026-12-04T18:00:00-05:00", endsAt: "2026-12-07T08:00:00-05:00", repeatWeeks: 4 };
+    expect(() => svc.add(paralegal, input)).toThrow(AccessDeniedError);
+    expect(() => svc.add(attorney, { ...input, actorIds: ["a1", "c1"] })).toThrow("a client account can't be on call");
+    expect(() => svc.add(attorney, { ...input, actorIds: ["a1", "gone"] })).toThrow("disabled");
+    expect(() => svc.add(attorney, { ...input, actorIds: "a1,a2" })).toThrow("list of the people");
+    expect(rota.toSnapshot()).toEqual([]);
+    const added = svc.add(attorney, input);
+    expect(added).toMatchObject({ weeksAdded: 4, peopleTakingTurns: 2, actorId: "a1" });
+    expect(svc.list(paralegal).shifts.map((s) => s.name)).toEqual(["Ada Brooks", "Ben Okafor", "Ada Brooks", "Ben Okafor"]);
+    expect(svc.list(paralegal).maxRotation).toBe(12);
+    const added_ = auditLog.read("attorney").filter((e) => e.action === "on_call_shift_added");
+    expect(added_.map((e) => e.detail?.match(/person=(\w+)/)?.[1])).toEqual(["a1", "a2", "a1", "a2"]);
+    expect(added_[0]!.detail).toContain("turns=a1,a2");
+
+    const second = svc.list(attorney).shifts[1]!;
+    expect(() => svc.handOver(paralegal, second.id, { actorId: "p1" })).toThrow(AccessDeniedError);
+    expect(() => svc.handOver(attorney, second.id, { actorId: "c1" })).toThrow("client");
+    const handed = svc.handOver(attorney, second.id, { actorId: "p1" });
+    expect(handed).toMatchObject({ name: "Pat Lee", handedOverFromName: "Ben Okafor" });
+    const entry = auditLog.read("attorney").find((e) => e.action === "on_call_shift_handed_over")!;
+    expect(entry.detail).toMatch(/from=a2 to=p1 before it started/);
+  });
+
+  it("through the service: taking off a shift under way is audited as ended, and says so", () => {
+    const { svc, auditLog } = service();
+    const night = svc.add(attorney, { actorId: "a1", startsAt: "2026-11-29T22:00:00Z", endsAt: "2026-11-30T08:00:00Z" });
+    const result = svc.remove(attorney, night.id);
+    expect(result.endedEarly).toBe(true);
+    expect(result.endsAt).toBe(NOW.toISOString());
+    expect(auditLog.read("attorney").map((e) => e.action)).toContain("on_call_shift_ended_early");
+    const soon = svc.add(attorney, { actorId: "a1", startsAt: "2026-11-30T22:00:00Z", endsAt: "2026-12-01T08:00:00Z" });
+    expect(svc.remove(attorney, soon.id).endedEarly).toBe(false);
+  });
+
+  it("over HTTP: actorIds on add, hand-over by its route", async () => {
+    const { svc } = service({ now: () => new Date() });
+    const auth = new AuthService();
+    auth.createUser({ username: "ada", password: "correct-horse", role: "attorney", actorId: "a1" });
+    auth.createUser({ username: "pat", password: "correct-horse", role: "paralegal", actorId: "p1" });
+    const server = createReviewServer(new ReviewGateService(new WorkProductStore()), auth, { onCall: svc });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const cookie = async (username: string) =>
+        (await fetch(`${base}/api/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password: "correct-horse" }) })).headers
+          .get("set-cookie")!
+          .split(";")[0]!;
+      const ada = await cookie("ada");
+      const pat = await cookie("pat");
+      const call = (c: string, method: string, path: string, body?: object) =>
+        fetch(base + path, { method, headers: { "Content-Type": "application/json", Cookie: c }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      const soon = new Date(Date.now() + 60 * 60_000).toISOString();
+      const later = new Date(Date.now() + 10 * 60 * 60_000).toISOString();
+      expect((await call(ada, "POST", "/api/on-call", { actorIds: ["a1", "a2", "p1"], startsAt: soon, endsAt: later, repeatWeeks: 2 })).status).toBe(400);
+      const added = await (await call(ada, "POST", "/api/on-call", { actorIds: ["a1", "a2"], startsAt: soon, endsAt: later, repeatWeeks: 2 })).json();
+      expect(added.peopleTakingTurns).toBe(2);
+      expect((await call(pat, "POST", `/api/on-call/${added.id}/hand-over`, { actorId: "p1" })).status).toBe(403);
+      expect((await call(ada, "POST", `/api/on-call/oncall_missing/hand-over`, { actorId: "p1" })).status).toBe(404);
+      const handed = await call(ada, "POST", `/api/on-call/${added.id}/hand-over`, { actorId: "p1" });
+      expect(handed.status).toBe(200);
+      expect((await handed.json()).actorId).toBe("p1");
+      const shifts = (await (await call(pat, "GET", "/api/on-call")).json()).shifts;
+      expect(shifts.map((s: { actorId: string }) => s.actorId)).toEqual(["p1", "a2"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("the Schedule panel has the turns list and sends actorIds in turn order", () => {
+    const html = readFileSync(new URL("../src/review-ui/public/index.html", import.meta.url), "utf8");
+    const js = readFileSync(new URL("../src/review-ui/public/app.js", import.meta.url), "utf8");
+    expect(html).toContain('id="onCallTurnsField"');
+    expect(js).toMatch(/\{ actorIds: \[who, \.\.\.onCallTurnOrder\] \}/);
+    expect(js).toMatch(/\/hand-over`, \{ method: "POST"/);
   });
 });

@@ -1,7 +1,7 @@
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AuditLog } from "../core/audit.js";
 import { parseZonedInstant, zonedInstantProblem } from "../core/instant.js";
-import { MAX_ON_CALL_REPEAT_WEEKS, OnCallError, OnCallRota, type OnCallShift } from "../core/on-call.js";
+import { MAX_ON_CALL_REPEAT_WEEKS, MAX_ON_CALL_ROTATION, OnCallError, OnCallRota, type OnCallShift } from "../core/on-call.js";
 
 /**
  * Backs the Schedule panel's "On call for urgent calls" card, and tells
@@ -24,6 +24,8 @@ export interface OnCallPerson {
 
 export interface OnCallShiftView extends OnCallShift {
   name: string;
+  /** The name of whoever had the shift before it was handed over. */
+  handedOverFromName?: string;
   /** Covers the moment the list was read. */
   current: boolean;
   /** Which of this person's contacts a page can actually use on this server. */
@@ -37,6 +39,8 @@ export interface AddedOnCallShift extends OnCallShiftView {
   weeksAdded: number;
   /** When the last week ends, for a shift that repeats. */
   lastEndsAt: string;
+  /** How many people take turns (1 for one person's pattern). */
+  peopleTakingTurns: number;
 }
 
 /** An account's phone in the form a text can go to, or undefined. Spaces, dashes, dots and brackets are ignored. */
@@ -88,6 +92,7 @@ export class OnCallService {
     channels: { email: boolean; sms: boolean };
     timeZone?: string;
     maxRepeatWeeks: number;
+    maxRotation: number;
   } {
     requireStaff(actor);
     const now = this.#now();
@@ -96,29 +101,36 @@ export class OnCallService {
       channels: { ...this.#channels },
       ...(this.#timeZone ? { timeZone: this.#timeZone } : {}),
       maxRepeatWeeks: MAX_ON_CALL_REPEAT_WEEKS,
+      maxRotation: MAX_ON_CALL_ROTATION,
     };
   }
 
+  /**
+   * One person's shift (`actorId`), or a rotation (`actorIds`, in turn
+   * order), repeated weekly for `repeatWeeks`.
+   */
   add(
     actor: Actor,
-    input: { actorId?: unknown; startsAt?: unknown; endsAt?: unknown; note?: unknown; repeatWeeks?: unknown },
+    input: { actorId?: unknown; actorIds?: unknown; startsAt?: unknown; endsAt?: unknown; note?: unknown; repeatWeeks?: unknown },
   ): AddedOnCallShift {
     requireAttorney(actor, "adding to");
-    const actorId = typeof input.actorId === "string" ? input.actorId.trim() : "";
-    const person = actorId ? this.#person(actorId) : undefined;
-    // Exact id, an account on staff, and able to sign in: a typo, a client
-    // or someone who has left would be a shift that pages nobody.
-    if (!person || person.actorId !== actorId) throw new OnCallError(`no staff account '${actorId}' — choose someone from the list`);
-    if (person.role === "client") throw new OnCallError("a client account can't be on call");
-    if (person.disabled) throw new OnCallError(`${person.displayName}'s account is disabled`);
+    let people: unknown[];
+    if (input.actorIds !== undefined && input.actorIds !== null) {
+      if (!Array.isArray(input.actorIds)) throw new OnCallError("actorIds must be a list of the people taking turns, in order");
+      people = input.actorIds;
+    } else {
+      people = [input.actorId];
+    }
+    if (people.length > MAX_ON_CALL_ROTATION) throw new OnCallError(`at most ${MAX_ON_CALL_ROTATION} people can take turns in one rotation`);
+    const actorIds = people.map((p) => this.#staffMember(p).actorId);
     const startsAt = parseZonedInstant(input.startsAt);
     if (!startsAt) throw new OnCallError(zonedInstantProblem("startsAt", input.startsAt));
     const endsAt = parseZonedInstant(input.endsAt);
     if (!endsAt) throw new OnCallError(zonedInstantProblem("endsAt", input.endsAt));
     const weeks = input.repeatWeeks === undefined || input.repeatWeeks === null || input.repeatWeeks === "" ? 1 : Number(input.repeatWeeks);
     const now = this.#now();
-    const shifts = this.#rota.addWeekly(
-      { actorId, startsAt, endsAt, ...(typeof input.note === "string" ? { note: input.note } : {}), createdBy: actor.id },
+    const shifts = this.#rota.addRotation(
+      { actorIds, startsAt, endsAt, ...(typeof input.note === "string" ? { note: input.note } : {}), createdBy: actor.id },
       { weeks, ...(this.#timeZone ? { timeZone: this.#timeZone } : {}) },
       now,
     );
@@ -129,25 +141,50 @@ export class OnCallService {
         matterId: undefined,
         action: "on_call_shift_added",
         detail:
-          `shift=${shift.id} person=${actorId} from=${shift.startsAt} to=${shift.endsAt}` +
-          (shift.seriesId ? ` series=${shift.seriesId} week=${k + 1}/${shifts.length}` : ""),
+          `shift=${shift.id} person=${shift.actorId} from=${shift.startsAt} to=${shift.endsAt}` +
+          (shift.seriesId ? ` series=${shift.seriesId} week=${k + 1}/${shifts.length}` : "") +
+          (actorIds.length > 1 ? ` turns=${actorIds.join(",")}` : ""),
       });
     });
     const first = shifts[0]!;
-    return { ...this.#view(first, now), weeksAdded: shifts.length, lastEndsAt: shifts[shifts.length - 1]!.endsAt };
+    return {
+      ...this.#view(first, now),
+      weeksAdded: shifts.length,
+      lastEndsAt: shifts[shifts.length - 1]!.endsAt,
+      peopleTakingTurns: actorIds.length,
+    };
   }
 
-  remove(actor: Actor, id: string): OnCallShiftView {
-    requireAttorney(actor, "removing from");
+  /**
+   * Gives a shift to someone else: before it starts, outright; partway
+   * through, from now (the first person's shift ends now and stays on the
+   * record). Attorney-only and audited, like any change to who is woken.
+   */
+  handOver(actor: Actor, id: string, input: { actorId?: unknown }): OnCallShiftView {
+    requireAttorney(actor, "changing");
+    const to = this.#staffMember(input.actorId);
+    const before = this.#rota.get(id);
     const now = this.#now();
-    const shift = this.#rota.remove(id, now);
+    const shift = this.#rota.handOver(id, to.actorId, actor.id, now);
     this.#auditLog.append({
       actor,
       matterId: undefined,
-      action: "on_call_shift_removed",
-      detail: `shift=${shift.id} person=${shift.actorId} from=${shift.startsAt} to=${shift.endsAt}`,
+      action: "on_call_shift_handed_over",
+      detail:
+        `shift=${id} from=${before?.actorId ?? "?"} to=${to.actorId}` +
+        (shift.id === id ? " before it started" : ` partway, at=${shift.startsAt} new=${shift.id}`) +
+        ` until=${shift.endsAt}`,
     });
     return this.#view(shift, now);
+  }
+
+  /** Takes a shift off: removed if it hasn't started, ended now if it has (see `OnCallRota.remove`). */
+  remove(actor: Actor, id: string): OnCallShiftView & { endedEarly: boolean } {
+    requireAttorney(actor, "removing from");
+    const now = this.#now();
+    const shift = this.#rota.remove(id, now);
+    const endedEarly = this.#auditTakenOff(actor, shift);
+    return { ...this.#view(shift, now), endedEarly };
   }
 
   /** Removes a shift and the later weeks of its pattern that haven't ended, each audited. */
@@ -155,17 +192,35 @@ export class OnCallService {
     requireAttorney(actor, "removing from");
     const now = this.#now();
     const removed = this.#rota.removeFollowing(id, now);
-    for (const shift of removed) {
-      this.#auditLog.append({
-        actor,
-        matterId: undefined,
-        action: "on_call_shift_removed",
-        detail:
-          `shift=${shift.id} person=${shift.actorId} from=${shift.startsAt} to=${shift.endsAt}` +
-          (shift.seriesId ? ` series=${shift.seriesId}` : ""),
-      });
-    }
+    for (const shift of removed) this.#auditTakenOff(actor, shift);
     return { removed: removed.map((s) => this.#view(s, now)) };
+  }
+
+  /** Audits a shift taken off the rota, and says whether it was ended rather than removed. */
+  #auditTakenOff(actor: Actor, shift: OnCallShift): boolean {
+    const endedEarly = this.#rota.get(shift.id) !== undefined;
+    this.#auditLog.append({
+      actor,
+      matterId: undefined,
+      action: endedEarly ? "on_call_shift_ended_early" : "on_call_shift_removed",
+      detail:
+        `shift=${shift.id} person=${shift.actorId} from=${shift.startsAt} to=${shift.endsAt}` +
+        (shift.seriesId ? ` series=${shift.seriesId}` : ""),
+    });
+    return endedEarly;
+  }
+
+  /**
+   * An actor id that is exactly an enabled staff account's: a typo, a
+   * client or someone who has left would be a shift that pages nobody.
+   */
+  #staffMember(value: unknown): OnCallPerson {
+    const actorId = typeof value === "string" ? value.trim() : "";
+    const person = actorId ? this.#person(actorId) : undefined;
+    if (!person || person.actorId !== actorId) throw new OnCallError(`no staff account '${actorId}' — choose someone from the list`);
+    if (person.role === "client") throw new OnCallError("a client account can't be on call");
+    if (person.disabled) throw new OnCallError(`${person.displayName}'s account is disabled`);
+    return person;
   }
 
   /**
@@ -195,9 +250,11 @@ export class OnCallService {
       email: Boolean(person && !person.disabled && person.email && this.#channels.email),
       sms: Boolean(person && !person.disabled && phone && this.#channels.sms),
     };
+    const from = shift.handedOverFrom ? this.#person(shift.handedOverFrom) : undefined;
     return {
       ...shift,
       name: person?.displayName ?? shift.actorId,
+      ...(shift.handedOverFrom ? { handedOverFromName: from?.displayName ?? shift.handedOverFrom } : {}),
       current,
       pageable,
       ...(pageable.email || pageable.sms ? {} : { unreachableBecause: this.#whyUnreachable(person) }),

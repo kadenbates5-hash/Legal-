@@ -898,22 +898,35 @@
       <div class="card" id="onCallCard" hidden>
         <h3>On call for urgent calls</h3>
         <p class="meta">When the phone line takes an emergency or crisis call, whoever is on call then is paged at the email and phone on their account, as well as anyone the server lists. An attorney sets the rota.</p>
-        <div class="field-row" id="onCallForm" hidden>
-          <label class="field">Who <select id="onCallActorId"></select></label>
-          <label class="field">From <input id="onCallStart" type="datetime-local" /></label>
-          <label class="field">Until <input id="onCallEnd" type="datetime-local" /></label>
-          <label class="field">Repeat
-            <select id="onCallRepeat">
-              <option value="1">Just this once</option>
-              <option value="2">Weekly, 2 weeks</option>
-              <option value="4">Weekly, 4 weeks</option>
-              <option value="8">Weekly, 8 weeks</option>
-              <option value="13">Weekly, 13 weeks</option>
-              <option value="26">Weekly, 26 weeks</option>
-            </select>
-          </label>
-          <label class="field grow">Note (optional) <input id="onCallNote" maxlength="2000" placeholder="e.g. covering for Dana" /></label>
-          <button class="btn primary" id="addOnCallShift">Add shift</button>
+        <div id="onCallForm" hidden>
+          <div class="field-row">
+            <label class="field">Who <select id="onCallActorId"></select></label>
+            <label class="field">From <input id="onCallStart" type="datetime-local" /></label>
+            <label class="field">Until <input id="onCallEnd" type="datetime-local" /></label>
+            <label class="field">Repeat
+              <select id="onCallRepeat">
+                <option value="1">Just this once</option>
+                <option value="2">Weekly, 2 weeks</option>
+                <option value="3">Weekly, 3 weeks</option>
+                <option value="4">Weekly, 4 weeks</option>
+                <option value="6">Weekly, 6 weeks</option>
+                <option value="8">Weekly, 8 weeks</option>
+                <option value="12">Weekly, 12 weeks</option>
+                <option value="13">Weekly, 13 weeks</option>
+                <option value="26">Weekly, 26 weeks</option>
+              </select>
+            </label>
+          </div>
+          <fieldset class="turns" id="onCallTurnsField" hidden>
+            <legend>Taking turns (optional)</legend>
+            <p class="meta">Tick anyone who shares these weeks. The person above takes the first week, then each person you tick, in the order you tick them, and round again.</p>
+            <div class="turns-list" id="onCallTurnsList"></div>
+            <p class="meta turns-summary" id="onCallTurnsSummary" aria-live="polite"></p>
+          </fieldset>
+          <div class="field-row">
+            <label class="field grow">Note (optional) <input id="onCallNote" maxlength="2000" placeholder="e.g. covering for Dana" /></label>
+            <button class="btn primary" id="addOnCallShift">Add shift</button>
+          </div>
         </div>
         <p class="meta" id="onCallZone" hidden></p>
         <ul id="onCallList" class="list"></ul>

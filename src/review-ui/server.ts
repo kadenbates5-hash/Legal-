@@ -1682,12 +1682,19 @@ async function handleRequest(
           200,
           onCall.add(actor, {
             actorId: body["actorId"],
+            actorIds: body["actorIds"],
             startsAt: body["startsAt"],
             endsAt: body["endsAt"],
             note: body["note"],
             repeatWeeks: body["repeatWeeks"],
           }),
         );
+        onMutated?.();
+        return;
+      }
+      if (segments.length === 2 && segments[1] === "hand-over" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, onCall.handOver(actor, segments[0]!, { actorId: body["actorId"] }));
         onMutated?.();
         return;
       }

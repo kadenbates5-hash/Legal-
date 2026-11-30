@@ -38,14 +38,27 @@ export const MAX_ON_CALL_SHIFT_MS = 14 * 24 * 60 * 60_000;
 export const MAX_ON_CALL_REPEAT_WEEKS = 26;
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 
+/**
+ * A pattern can also be shared: several people taking the weeks in turn,
+ * the first week to the first person, the next to the second, and round
+ * again. That's how most firms share nights and weekends, and a pattern
+ * per person set up by hand is how a week ends up with two people on it
+ * and the next with nobody. Each week is still one person's ordinary
+ * shift. A week can be handed to someone else, before it starts or
+ * partway through (`handOver`).
+ */
+export const MAX_ON_CALL_ROTATION = 12;
+
 export interface OnCallShift {
   id: string;
   actorId: string;
   startsAt: string;
   endsAt: string;
   note?: string;
-  /** Shared by the weeks of a shift added to repeat weekly. */
+  /** Shared by the weeks of a shift added to repeat weekly, whoever's turn each is. */
   seriesId?: string;
+  /** Who had this shift before it was handed over (`handOver`). */
+  handedOverFrom?: string;
   createdBy: string;
   createdAt: string;
 }
@@ -78,9 +91,32 @@ export class OnCallRota {
     repeat: { weeks: number; timeZone?: string },
     now: Date = new Date(),
   ): OnCallShift[] {
+    const { actorId, ...rest } = params;
+    return this.addRotation({ ...rest, actorIds: [actorId] }, repeat, now);
+  }
+
+  /**
+   * The same hours each week for `weeks` weeks, the people in `actorIds`
+   * taking them in turn: week one to the first, week two to the second,
+   * and round again. One person is an ordinary weekly repeat. Everyone
+   * gets a turn, so there are at least as many weeks as people, and
+   * nobody is listed twice. All of it is checked before any is added.
+   */
+  addRotation(
+    params: { actorIds: readonly string[]; startsAt: Date; endsAt: Date; note?: string; createdBy: string },
+    repeat: { weeks: number; timeZone?: string },
+    now: Date = new Date(),
+  ): OnCallShift[] {
     const weeks = repeat.weeks;
     if (!Number.isSafeInteger(weeks) || weeks < 1 || weeks > MAX_ON_CALL_REPEAT_WEEKS) {
       throw new OnCallError(`a shift can repeat for 1 to ${MAX_ON_CALL_REPEAT_WEEKS} weeks`);
+    }
+    const people = params.actorIds.map((id) => id.trim());
+    if (people.length === 0 || people.some((id) => !id)) throw new OnCallError("say who is on call");
+    if (people.length > MAX_ON_CALL_ROTATION) throw new OnCallError(`at most ${MAX_ON_CALL_ROTATION} people can take turns in one rotation`);
+    if (new Set(people).size !== people.length) throw new OnCallError("each person takes one turn in a rotation; someone is listed twice");
+    if (weeks < people.length) {
+      throw new OnCallError(`with ${people.length} people taking turns, repeat for at least ${people.length} weeks so each of them has one`);
     }
     if (weeks > 1 && params.endsAt.getTime() - params.startsAt.getTime() > WEEK_MS) {
       throw new OnCallError("a shift that repeats weekly can be at most a week long, or each week would overlap the next");
@@ -91,6 +127,7 @@ export class OnCallRota {
       const shift = this.#checked(
         {
           ...params,
+          actorId: people[k % people.length]!,
           startsAt: addLocalDays(params.startsAt, 7 * k, repeat.timeZone),
           endsAt: addLocalDays(params.endsAt, 7 * k, repeat.timeZone),
         },
@@ -100,6 +137,45 @@ export class OnCallRota {
     }
     for (const shift of shifts) this.#shifts.set(shift.id, shift);
     return shifts.map((s) => ({ ...s }));
+  }
+
+  /**
+   * Gives a shift to someone else. Before it starts, it simply becomes
+   * theirs. Partway through, the first person's shift ends now and stays
+   * on the record as covering until now, and the new person's runs from
+   * now to the old end, so nothing says someone was on call when they
+   * weren't. Either way it keeps its place in a pattern. Returns the
+   * shift the new person now has.
+   */
+  handOver(id: string, toActorId: string, by: string, now: Date = new Date()): OnCallShift {
+    const shift = this.#shifts.get(id);
+    if (!shift) throw new OnCallError(`no on-call shift '${id}'`, "not_found");
+    const to = toActorId.trim();
+    if (!to) throw new OnCallError("say who is taking the shift");
+    const t = now.getTime();
+    if (Date.parse(shift.endsAt) <= t) {
+      throw new OnCallError("that shift has already ended, and is kept as the record of who was on call", "conflict");
+    }
+    if (shift.actorId === to) throw new OnCallError("that's already their shift");
+    if (Date.parse(shift.startsAt) >= t) {
+      const reassigned: OnCallShift = { ...shift, actorId: to, handedOverFrom: shift.actorId };
+      this.#shifts.set(id, reassigned);
+      return { ...reassigned };
+    }
+    const handed: OnCallShift = {
+      id: `oncall_${randomUUID()}`,
+      actorId: to,
+      startsAt: now.toISOString(),
+      endsAt: shift.endsAt,
+      ...(shift.note ? { note: shift.note } : {}),
+      ...(shift.seriesId ? { seriesId: shift.seriesId } : {}),
+      handedOverFrom: shift.actorId,
+      createdBy: by,
+      createdAt: now.toISOString(),
+    };
+    this.#shifts.set(id, { ...shift, endsAt: now.toISOString() });
+    this.#shifts.set(handed.id, handed);
+    return { ...handed };
   }
 
   #checked(params: { actorId: string; startsAt: Date; endsAt: Date; note?: string; createdBy: string }, now: Date): OnCallShift {
@@ -124,12 +200,24 @@ export class OnCallRota {
     };
   }
 
-  /** Removes a shift that hasn't ended. An ended one is the record of who was on call. */
+  /**
+   * Takes a shift off the rota. One that hasn't started is removed. One
+   * already under way ends now instead, and stays as the record of who
+   * was on call until now: removing it would say nobody was. An ended
+   * shift can't be touched. Returns the shift as it was taken off; `get`
+   * still finds one that was ended rather than removed.
+   */
   remove(id: string, now: Date = new Date()): OnCallShift {
     const shift = this.#shifts.get(id);
     if (!shift) throw new OnCallError(`no on-call shift '${id}'`, "not_found");
-    if (Date.parse(shift.endsAt) <= now.getTime()) {
+    const t = now.getTime();
+    if (Date.parse(shift.endsAt) <= t) {
       throw new OnCallError("that shift has already ended, and is kept as the record of who was on call", "conflict");
+    }
+    if (Date.parse(shift.startsAt) < t) {
+      const ended: OnCallShift = { ...shift, endsAt: now.toISOString() };
+      this.#shifts.set(id, ended);
+      return { ...ended };
     }
     this.#shifts.delete(id);
     return { ...shift };

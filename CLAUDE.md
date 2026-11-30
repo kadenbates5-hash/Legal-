@@ -1761,10 +1761,44 @@ record of who's on call, kept in Docket and set from the Schedule panel.
     four weekly shifts added from the panel, "Remove this and 2 later
     weeks" on the second took three off, and a paralegal saw the weeks
     without buttons, at desktop and phone width with no errors.
+- *Taking turns.* A pattern per person, set up by hand, is how one week
+  ends up with two people on it and the next with nobody. With a repeat
+  chosen, the form's "Taking turns" box lists everyone else on staff.
+  The person in "Who" takes the first week, then each person ticked, in
+  the order ticked (the box numbers them and spells the order out), and
+  round again (`actorIds` on `POST /api/on-call`,
+  `OnCallRota.addRotation()`; `addWeekly()` is a rotation of one). Each
+  week is still one person's ordinary shift, and the weeks share one
+  `seriesId`, so "Remove this and N later weeks of the rotation" takes
+  everyone's remaining turns off. Every person must be an enabled staff
+  account, nobody can be listed twice, a rotation is at most 12 people,
+  and there must be at least as many weeks as people, so everyone gets a
+  turn. All of it is checked before anything is added. The audit entry
+  for each week names whose it is and the turn order.
+- *Handing a shift over.* "Hand over…" on any shift opens a picker
+  inline (`POST /api/on-call/:id/hand-over` `{ actorId }`,
+  attorney-only, audited `on_call_shift_handed_over`). Before the shift
+  starts it simply becomes the other person's, keeping its place in the
+  pattern. Partway through, the first person's shift ends now and the
+  new person's runs from now to the old end, so the record never says
+  someone was on call when they weren't. The row says "Handed over from
+  …" (`handedOverFrom`).
+- *Ending a shift early.* Removing a shift already under way used to
+  delete it, so the record said nobody had been on call for the hours it
+  covered. Now it ends at that moment and stays as the record, audited
+  `on_call_shift_ended_early`, and its button reads "End now". A shift
+  that hasn't started is removed as before.
+- `test/on-call-rota.test.ts` pins turn order, the refusals, both kinds
+  of hand-over, early ending, the audit and the routes. Verified live
+  with the browser in New York: a four-week rotation of two people added
+  from the panel, week two handed over inline, a shift under way ended
+  with "End now" (gone from the list, kept in the state file), and a
+  paralegal saw the weeks without buttons, at desktop and phone width
+  with no errors.
 
-What this doesn't do: rotate between people on its own (a pattern is one
-person's; a rotation is a pattern per person), escalate more than once,
-or page by voice call.
+What this doesn't do: escalate more than once, page by voice call, or
+let someone swap a week themselves (every change to who is woken goes
+through an attorney).
 
 `createReviewServer`'s signature changed as part of this: it now takes a
 single `ReviewServerOptions` object (`{ scheduling?, intake?, accounts?,
@@ -5093,9 +5127,6 @@ above). Still open:
   number's voice webhook at `/api/voice/twilio/incoming`) — see
   "Telephony integration — Twilio" above for what's code vs. what's a
   one-time console step; the code side is done
-- An automatic on-call rotation between people. A shift can repeat
-  weekly for one person (see "Who's on call"), so a rotation is one
-  pattern per person, set up by hand
 - Voicebox's specific caveats remain (see "Voicebox voice integration"
   above): best-effort `/transcribe` contract, no concurrency/uptime
   guarantees, must run co-located with whatever answers the call

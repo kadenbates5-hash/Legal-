@@ -1306,6 +1306,7 @@ async function refreshPeoplePickers() {
   fillPeopleSelect(document.getElementById("scheduleActorId"));
   fillPeopleSelect(document.getElementById("scheduleViewActorId"));
   fillPeopleSelect(document.getElementById("onCallActorId"));
+  renderOnCallTurns();
   fillMatterResponsibleAttorneySelect();
   fillAppointmentAttorneySelect();
   // Default the schedule pickers to yourself — by far the common case.
@@ -3568,6 +3569,89 @@ function onCallReach(shift) {
   return `Paged by ${ways.join(" and ")}.`;
 }
 
+/*
+ * A rotation: the person in "Who" takes the first week, then each person
+ * ticked here in the order they were ticked, and round again. The order
+ * is kept as it's ticked, because a checkbox list can't otherwise say
+ * who goes second.
+ */
+let onCallTurnOrder = [];
+
+function renderOnCallTurns() {
+  const field = document.getElementById("onCallTurnsField");
+  const list = document.getElementById("onCallTurnsList");
+  if (!field || !list) return;
+  const weeks = Number(document.getElementById("onCallRepeat").value);
+  const who = document.getElementById("onCallActorId").value;
+  field.hidden = weeks <= 1;
+  const staff = knownStaff.filter((m) => m.role !== "client" && m.actorId !== who);
+  onCallTurnOrder = onCallTurnOrder.filter((id) => staff.some((m) => m.actorId === id));
+  list.innerHTML = "";
+  for (const m of staff) {
+    const label = document.createElement("label");
+    label.className = "check-row";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = m.actorId;
+    box.checked = onCallTurnOrder.includes(m.actorId);
+    box.addEventListener("change", () => {
+      onCallTurnOrder = box.checked ? [...onCallTurnOrder, m.actorId] : onCallTurnOrder.filter((id) => id !== m.actorId);
+      renderOnCallTurns();
+    });
+    const turn = onCallTurnOrder.indexOf(m.actorId);
+    const no = document.createElement("span");
+    no.className = "turn-no";
+    no.textContent = turn >= 0 ? `#${turn + 2}` : "";
+    const name = document.createElement("span");
+    name.textContent = `${m.displayName} (${m.role})`;
+    label.append(box, no, name);
+    list.appendChild(label);
+  }
+  const summary = document.getElementById("onCallTurnsSummary");
+  if (onCallTurnOrder.length === 0 || !who) {
+    summary.textContent = "";
+    return;
+  }
+  const people = [who, ...onCallTurnOrder].map(staffName);
+  const short = weeks < people.length ? ` With ${people.length} people, choose at least ${people.length} weeks so each has a turn.` : "";
+  summary.textContent = `Turns: ${people.join(", then ")}, then back to ${people[0]}.${short}`;
+}
+
+document.getElementById("onCallRepeat")?.addEventListener("change", renderOnCallTurns);
+document.getElementById("onCallActorId")?.addEventListener("change", renderOnCallTurns);
+
+/* Hand a shift to someone else, inline under its row. */
+function onCallHandOverRow(shift) {
+  const row = document.createElement("div");
+  row.className = "handover-row";
+  const label = document.createElement("label");
+  label.className = "field";
+  label.textContent = "Hand over to ";
+  const select = document.createElement("select");
+  fillPeopleSelect(select, { includeSelf: false, selfActorId: shift.actorId });
+  label.appendChild(select);
+  const go = mkButton("Hand over", async () => {
+    const to = select.value;
+    if (!to) return;
+    const question = shift.current
+      ? `${staffName(to)} takes over from now until ${onCallWhen(shift.endsAt)}. ${shift.name}'s shift ends now and stays on the record. Go ahead?`
+      : `Give ${staffName(to)} the shift from ${onCallWhen(shift.startsAt)} until ${onCallWhen(shift.endsAt)} instead of ${shift.name}?`;
+    if (!confirm(question)) return;
+    showError("");
+    try {
+      await api(`/api/on-call/${encodeURIComponent(shift.id)}/hand-over`, { method: "POST", body: JSON.stringify({ actorId: to }) });
+      await loadOnCall();
+      showToast(`Handed over to ${staffName(to)}.`, "success");
+    } catch (err) {
+      showError(err.message);
+    }
+  });
+  go.classList.add("primary");
+  const cancel = mkButton("Cancel", () => row.remove());
+  row.append(label, go, cancel);
+  return row;
+}
+
 async function loadOnCall() {
   const card = document.getElementById("onCallCard");
   if (!card) return;
@@ -3581,7 +3665,10 @@ async function loadOnCall() {
   document.getElementById("onCallForm").hidden = !attorney;
   const zone = document.getElementById("onCallZone");
   zone.hidden = !attorney;
-  if (attorney) fillPeopleSelect(document.getElementById("onCallActorId"));
+  if (attorney) {
+    fillPeopleSelect(document.getElementById("onCallActorId"));
+    renderOnCallTurns();
+  }
   const list = document.getElementById("onCallList");
   try {
     const { shifts, timeZone } = await api("/api/on-call");
@@ -3594,6 +3681,9 @@ async function loadOnCall() {
     }
     // Later weeks of each repeating shift still on the list, so a row can say how many follow it.
     const laterWeeks = (shift) => shifts.filter((s) => shift.seriesId && s.seriesId === shift.seriesId && s.startsAt > shift.startsAt).length;
+    // A pattern several people share, as listed.
+    const takesTurns = (shift) =>
+      Boolean(shift.seriesId) && new Set(shifts.filter((s) => s.seriesId === shift.seriesId).map((s) => s.actorId)).size > 1;
     list.innerHTML = "";
     if (shifts.length === 0) {
       list.innerHTML = '<li class="static empty">Nobody is on the rota, so urgent calls page only the people the server lists.</li>';
@@ -3605,21 +3695,33 @@ async function loadOnCall() {
         <strong>${escapeHtml(shift.name)}</strong>
         ${shift.current ? '<span class="badge approved">on call now</span>' : ""}
         ${shift.unreachableBecause ? '<span class="badge rejected">can\'t be paged</span>' : ""}
-        ${shift.seriesId ? '<span class="badge">weekly</span>' : ""}
+        ${shift.seriesId ? `<span class="badge">${takesTurns(shift) ? "taking turns" : "weekly"}</span>` : ""}
         <div class="meta">${escapeHtml(onCallWhen(shift.startsAt))} until ${escapeHtml(onCallWhen(shift.endsAt))}</div>
+        ${shift.handedOverFromName ? `<div class="meta">Handed over from ${escapeHtml(shift.handedOverFromName)}</div>` : ""}
         ${shift.note ? `<div class="meta">${escapeHtml(shift.note)}</div>` : ""}
         <div class="meta">${escapeHtml(onCallReach(shift))}</div>
       `;
       if (attorney) {
         const actions = document.createElement("div");
         actions.className = "actions mt-sm";
-        const remove = mkButton("Remove", async () => {
-          if (!confirm(`Take ${shift.name} off the rota for ${onCallWhen(shift.startsAt)} until ${onCallWhen(shift.endsAt)}?`)) return;
+        const handOver = mkButton("Hand over…", () => {
+          if (li.querySelector(".handover-row")) return;
+          li.appendChild(onCallHandOverRow(shift));
+          li.querySelector(".handover-row select")?.focus();
+        });
+        actions.appendChild(handOver);
+        // A shift under way ends now rather than vanishing: it's the record
+        // of who was on call until now.
+        const remove = mkButton(shift.current ? "End now" : "Remove", async () => {
+          const question = shift.current
+            ? `End ${shift.name}'s shift now? It stays on the record as covering until now, and nobody from this shift is paged after it.`
+            : `Take ${shift.name} off the rota for ${onCallWhen(shift.startsAt)} until ${onCallWhen(shift.endsAt)}?`;
+          if (!confirm(question)) return;
           showError("");
           try {
-            await api(`/api/on-call/${encodeURIComponent(shift.id)}`, { method: "DELETE" });
+            const result = await api(`/api/on-call/${encodeURIComponent(shift.id)}`, { method: "DELETE" });
             await loadOnCall();
-            showToast("Shift removed.", "success");
+            showToast(result.endedEarly ? "Shift ended." : "Shift removed.", "success");
           } catch (err) {
             showError(err.message);
           }
@@ -3628,8 +3730,10 @@ async function loadOnCall() {
         actions.appendChild(remove);
         const later = laterWeeks(shift);
         if (later > 0) {
-          const removeAll = mkButton(`Remove this and ${later} later ${later === 1 ? "week" : "weeks"}`, async () => {
-            if (!confirm(`Take ${shift.name} off the rota from ${onCallWhen(shift.startsAt)}, and the ${later} weekly ${later === 1 ? "shift" : "shifts"} after it?`)) return;
+          const ofWhat = takesTurns(shift) ? " of the rotation" : "";
+          const removeAll = mkButton(`Remove this and ${later} later ${later === 1 ? "week" : "weeks"}${ofWhat}`, async () => {
+            const whose = takesTurns(shift) ? "everyone's turns" : `${shift.name}'s shifts`;
+            if (!confirm(`Take ${whose} off the rota from ${onCallWhen(shift.startsAt)}: this week and the ${later} weekly ${later === 1 ? "shift" : "shifts"} after it?`)) return;
             showError("");
             try {
               const { removed } = await api(`/api/on-call/${encodeURIComponent(shift.id)}?following=true`, { method: "DELETE" });
@@ -3661,24 +3765,32 @@ document.getElementById("addOnCallShift")?.addEventListener("click", async () =>
   }
   try {
     // The pickers are in this browser's zone; the server is sent the instant.
+    const who = document.getElementById("onCallActorId").value;
+    const repeatWeeks = Number(document.getElementById("onCallRepeat").value);
+    // Taking turns only means something for a shift that repeats.
+    const people = repeatWeeks > 1 && onCallTurnOrder.length > 0 ? { actorIds: [who, ...onCallTurnOrder] } : { actorId: who };
     const added = await api("/api/on-call", {
       method: "POST",
       body: JSON.stringify({
-        actorId: document.getElementById("onCallActorId").value,
+        ...people,
         startsAt: new Date(start).toISOString(),
         endsAt: new Date(end).toISOString(),
         note: document.getElementById("onCallNote").value,
-        repeatWeeks: Number(document.getElementById("onCallRepeat").value),
+        repeatWeeks,
       }),
     });
     document.getElementById("onCallNote").value = "";
     // Back to "just this once", so the next shift doesn't repeat by accident.
     document.getElementById("onCallRepeat").value = "1";
+    onCallTurnOrder = [];
+    renderOnCallTurns();
     await loadOnCall();
     showToast(
-      added.weeksAdded > 1
-        ? `${added.weeksAdded} weekly shifts added, the last ending ${onCallWhen(added.lastEndsAt)}.`
-        : "Shift added to the rota.",
+      added.peopleTakingTurns > 1
+        ? `${added.weeksAdded} weekly shifts added, ${added.peopleTakingTurns} people taking turns, the last ending ${onCallWhen(added.lastEndsAt)}.`
+        : added.weeksAdded > 1
+          ? `${added.weeksAdded} weekly shifts added, the last ending ${onCallWhen(added.lastEndsAt)}.`
+          : "Shift added to the rota.",
       "success",
     );
   } catch (err) {
