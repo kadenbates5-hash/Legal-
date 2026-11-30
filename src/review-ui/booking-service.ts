@@ -2,7 +2,7 @@ import type { AuditLog } from "../core/audit.js";
 import { todayIn } from "../core/calendar-date.js";
 import { RESTRICTED_PARTY_NAME, type ConflictChecker } from "../core/conflicts.js";
 import type { AccessControl } from "../core/access-control.js";
-import type { MatterStore } from "../core/matters.js";
+import type { MatterPartyInput, MatterStore } from "../core/matters.js";
 import type { SchedulingService } from "../core/scheduling.js";
 import type { FirmConfig } from "../config/firm-config.js";
 import { AccessDeniedError, type Actor } from "../core/types.js";
@@ -166,7 +166,7 @@ export class BookingService {
     if (Number.isNaN(params.startTime.getTime())) throw new BookingRequestError("choose a start time", "invalid");
 
     const appointment = this.#scheduling.scheduleConsultation(actor, {
-      matterId: `prospective-${request.id}`,
+      matterId: prospectiveMatterId(request.id),
       startTime: params.startTime,
       type: "consultation",
       ...(params.durationMinutes ? { durationMinutes: params.durationMinutes } : {}),
@@ -179,6 +179,7 @@ export class BookingService {
       action: "booking_request_accepted",
       detail: `request=${id} appointment=${appointment.id} start=${appointment.startTime} attorney=${appointment.attorneyId}`,
     });
+    if (this.#matters) openProspectiveMatter(this.#matters, this.#auditLog, actor, request, appointment.attorneyId);
     return accepted;
   }
 
@@ -199,4 +200,80 @@ export class BookingService {
       throw new AccessDeniedError("booking requests are for firm staff");
     }
   }
+}
+
+/** The matter id an accepted booking request's consultation is booked under. */
+export function prospectiveMatterId(requestId: string): string {
+  return `prospective-${requestId}`;
+}
+
+/**
+ * Accepting a request books a consultation under `prospective-<id>`, and
+ * nothing used to write a matter record for it. So the person the firm
+ * agreed to meet, and the other side they named, were never screened
+ * again: not by a later conflicts check, not by the firm-wide audit, not
+ * when another matter added either of them as a party. Rule 1.18 gives a
+ * prospective client duties of their own from the consultation on, and
+ * the firm can't honour a conflict it has no record of.
+ *
+ * The record says only what the form collected: who asked, how to reach
+ * them, what kind of matter, and who the other party is. It's
+ * `prospective`, which a conflicts check treats as live, and it's left
+ * alone if one already exists under that id.
+ */
+function openProspectiveMatter(
+  matters: MatterStore,
+  auditLog: AuditLog,
+  actor: Actor,
+  request: BookingRequest,
+  attorneyId: string | undefined,
+  backfilled = false,
+): boolean {
+  const matterId = prospectiveMatterId(request.id);
+  if (matters.get(matterId)) return false;
+  const parties: MatterPartyInput[] = [
+    { name: request.name, role: "client", email: request.email, phone: request.phone, note: "Asked for a consultation online" },
+  ];
+  if (request.otherPartyName) {
+    parties.push({
+      name: request.otherPartyName,
+      role: "adverse",
+      email: undefined,
+      phone: undefined,
+      note: "Named on the online booking form as the other party",
+    });
+  }
+  const record = matters.upsert(matterId, {
+    title: `Consultation — ${request.name} (${BOOKING_MATTER_TYPES[request.matterType]})`,
+    status: "prospective",
+    ...(attorneyId ? { responsibleAttorneyId: attorneyId } : {}),
+    parties,
+  });
+  auditLog.append({
+    actor,
+    matterId,
+    action: "matter_opened_from_booking",
+    detail:
+      `request=${request.id} status=${record.status} parties=${record.parties.map((p) => `${p.role}:${p.name}`).join("; ")}` +
+      (backfilled ? ` backfilled=true acceptedBy=${request.decidedBy ?? "unknown"}` : ""),
+  });
+  return true;
+}
+
+/**
+ * Requests accepted before the record above existed have a consultation
+ * and no matter record. Run at boot, whether or not online booking is
+ * still switched on, since those consultations happened either way. The
+ * responsible attorney isn't known here (it's on the appointment), so an
+ * attorney sets it; what matters for screening is the parties. Recorded
+ * as the system, with who accepted the request.
+ */
+export function openMissingProspectiveMatters(store: BookingRequestStore, matters: MatterStore, auditLog: AuditLog): number {
+  const system: Actor = { id: "system", role: "system" };
+  let opened = 0;
+  for (const request of store.list()) {
+    if (request.status !== "accepted") continue;
+    if (openProspectiveMatter(matters, auditLog, system, request, undefined, true)) opened++;
+  }
+  return opened;
 }

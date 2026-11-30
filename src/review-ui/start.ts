@@ -63,7 +63,7 @@ import { PdfLibInvoicePdfRenderer } from "../integrations/invoice-pdf.js";
 import { MultiAnchorTarget, type AuditAnchorTarget } from "../core/audit-anchor.js";
 import { EmailAnchorTarget, FileAnchorTarget } from "../integrations/audit-anchor-targets.js";
 import { ESignatureService } from "./esignature-service.js";
-import { BookingService } from "./booking-service.js";
+import { BookingService, openMissingProspectiveMatters } from "./booking-service.js";
 import { CallFollowUpService } from "./call-follow-up-service.js";
 import type { ReviewServerOptions } from "./server.js";
 
@@ -298,6 +298,15 @@ if (!state.auth.hasSystemApiKey()) {
   }
 }
 
+// A consultation accepted from the online booking form before accepting
+// one opened a matter record has none, so its prospective client and the
+// other party they named were never screened again. Open the record now.
+const prospectiveOpened = openMissingProspectiveMatters(state.bookingRequests, state.matters, state.auditLog);
+if (prospectiveOpened > 0) {
+  seeded = true;
+  console.log(`Opened ${prospectiveOpened} prospective matter record(s) for consultations accepted from the booking form.`);
+}
+
 if (seeded) {
   await saveSystemState(store, state);
 }
@@ -397,6 +406,7 @@ const cases = new CasesService({
   accessControl: state.accessControl,
   workProductStore: state.workProductStore,
   documentStore: state.documentStore,
+  matters: state.matters,
 });
 
 /**

@@ -54,6 +54,17 @@ export class UnconfiguredSmsSender implements SmsSender {
  * (the carrier rejects it) — but letting a stray character through
  * uninspected has no upside here.
  */
+/**
+ * A phone number in the form a text can go to, or undefined. Spaces,
+ * dashes, dots and brackets are ignored, so "+1 (555) 123-4567" is
+ * "+15551234567". A number with no country code can't be texted: the
+ * country isn't something to guess.
+ */
+export function textablePhoneNumber(phone: string | undefined): string | undefined {
+  const compact = (phone ?? "").replace(/[\s\-().]/g, "");
+  return /^\+[1-9]\d{6,14}$/.test(compact) ? compact : undefined;
+}
+
 export function assertSafePhoneNumber(number: string): string {
   const trimmed = number.trim();
   if (!/^\+[1-9]\d{6,14}$/.test(trimmed)) {

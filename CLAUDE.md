@@ -646,11 +646,17 @@ the `matterId` string that `WorkProductStore`, `DocumentStore`, and
 each expanding via `getCase()` into everything on file for it — drafted
 work product plus uploaded documents, side by side. It derives the
 visible matter-id set from the union of `WorkProductStore`/`DocumentStore`
-entries and `AccessControl.listAssignments()`, then filters to what the
-calling actor can see (all of them for an attorney; only their own
-assigned matter for a paralegal, via the same `authorize()` check
-`DraftingService`/`DocumentsService` use). It adds no new write paths of
-its own.
+entries, `AccessControl.listAssignments()`, client grants and every
+matter record, then filters to what the calling actor can see (all of
+them for an attorney; only their own assigned matter for a paralegal, via
+the same `authorize()` check `DraftingService`/`DocumentsService` use).
+It adds no new write paths of its own. Matter records were missing from
+that union, so a matter opened on the Conflicts panel or brought in by an
+import, with nothing filed yet, appeared neither here nor in the shared
+matter autocomplete (which reads the same list), and Home's "create your
+first real matter" step never ticked for it. A row now carries the
+record's title and status, which the list, the case header and the
+autocomplete show beside the number.
 
 `src/review-ui/drafting-service.ts` — `DraftingService`, the HTTP-facing
 wrapper backing Docket's "Drafting" panel (where a paralegal actually
@@ -809,6 +815,32 @@ available.
   model), a cap of `BOOKING_MAX_PENDING` (200) undecided requests after
   which the form says to call, and an off-screen honeypot field whose
   submissions get the identical "received" answer and are stored nowhere.
+- **Accepting opens a prospective matter record.** It used to book the
+  consultation under `prospective-<requestId>` and write nothing else.
+  So the person the firm agreed to meet, and the other party they named,
+  were never screened again: not by a later conflicts check, not by the
+  firm-wide audit, not when another matter added either of them as a
+  party. Rule 1.18 gives a prospective client duties of their own from
+  the consultation on. Now `accept()` opens the record once the booking
+  has gone through: status `prospective` (which a check treats as live),
+  titled "Consultation — Pat Lee (DUI / DWI)", the requester as client
+  with their email and phone, the other party as adverse, and the
+  appointment's attorney as responsible. It says nothing the form
+  didn't collect. A refused booking opens nothing, and a record already
+  under that id is left alone. Audited as `matter_opened_from_booking`
+  by whoever accepted, with the parties. Consultations accepted before
+  this get their record at boot (`openMissingProspectiveMatters()`,
+  whether or not `PUBLIC_BOOKING` is still on), audited as the system
+  with `backfilled=true` and who accepted it. The responsible attorney
+  is left for an attorney to set there, since it's on the appointment.
+  The client's email and phone on the record are also what lets the
+  appointment's own reminders reach them, which this section always
+  said they would. `test/prospective-matters.test.ts` pins it. Verified
+  live: a request submitted and accepted showed on Cases and in the
+  matter autocomplete with its title, and a check on the requester's
+  name as adverse came back `direct` on it. With the record taken out of
+  the state file, a restart without `PUBLIC_BOOKING` opened it again and
+  said so in the boot log.
 - Audited: `booking_request_received` (as the `anonymous` actor
   `public-booking-form`), `booking_request_accepted`,
   `booking_request_declined`. Staff routes are receptionist/paralegal/
@@ -818,7 +850,8 @@ available.
 What this doesn't do: show live free/busy slots (deliberately — a public
 page shouldn't expose attorneys' calendars; staff pick the time), email
 the requester a confirmation (staff contact them; the appointment's own
-reminders take over once booked), or take payment or a retainer.
+reminders take over once booked, through the prospective matter's
+client party), or take payment or a retainer.
 
 ### Appointment reminder emails and SMS (closing the "send it" gap)
 
@@ -877,7 +910,12 @@ shortcut straight into `SchedulingService`.
   field alongside `email` (same "client party only, never adverse"
   reasoning, exposed as `MattersService.clientPhoneFor()` and the route's
   `recipientPhone` enrichment, both mirroring the email versions
-  exactly) — edited in the Conflicts panel's party textarea as
+  exactly). A text goes only to a number that reads as international
+  once spaces, dashes and brackets are dropped (`textablePhoneNumber()`,
+  shared with the on-call pager), so "+1 (555) 123-4567" is texted and
+  "(555) 123-4567" is no channel rather than a failure on every run,
+  since a reminder stays due until it's sent. It's edited in the
+  Conflicts panel's party textarea as
   `Name <email@example.com> [+15551234567]`, the bracket an addition to
   the existing `<email>` shape. A client with only a phone on record
   still gets reminded once an `SmsSender` is configured, same as a

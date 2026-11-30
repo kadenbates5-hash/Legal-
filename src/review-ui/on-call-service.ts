@@ -1,4 +1,5 @@
 import { AccessDeniedError, type Actor } from "../core/types.js";
+import { textablePhoneNumber } from "../integrations/sms-sender.js";
 import type { AuditLog } from "../core/audit.js";
 import { parseZonedInstant, zonedInstantProblem } from "../core/instant.js";
 import { MAX_ON_CALL_REPEAT_WEEKS, MAX_ON_CALL_ROTATION, OnCallError, OnCallRota, type OnCallShift } from "../core/on-call.js";
@@ -45,8 +46,7 @@ export interface AddedOnCallShift extends OnCallShiftView {
 
 /** An account's phone in the form a text can go to, or undefined. Spaces, dashes, dots and brackets are ignored. */
 export function textablePhone(phone: string | undefined): string | undefined {
-  const compact = (phone ?? "").replace(/[\s\-().]/g, "");
-  return /^\+[1-9]\d{6,14}$/.test(compact) ? compact : undefined;
+  return textablePhoneNumber(phone);
 }
 
 function requireStaff(actor: Actor): void {

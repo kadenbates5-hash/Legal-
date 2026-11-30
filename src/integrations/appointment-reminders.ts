@@ -1,7 +1,7 @@
 import type { EmailSender } from "./email-sender.js";
 import { assertSafeEmailAddress } from "./email-sender.js";
 import type { SmsSender } from "./sms-sender.js";
-import { assertSafePhoneNumber } from "./sms-sender.js";
+import { assertSafePhoneNumber, textablePhoneNumber } from "./sms-sender.js";
 
 /**
  * The vendor integration `scheduling.ts` deliberately leaves out:
@@ -120,7 +120,11 @@ export class AppointmentReminderSender {
 
     for (const entry of due) {
       const canEmail = !!entry.appointment.recipientEmail;
-      const canSms = !!entry.appointment.recipientPhone && !!this.#sms;
+      // A number a text can't go to ("(555) 123-4567", with no country
+      // code) is no channel, not a failure: it would fail on every run,
+      // since a reminder stays due until it's sent.
+      const smsTo = textablePhoneNumber(entry.appointment.recipientPhone);
+      const canSms = !!smsTo && !!this.#sms;
       if (!canEmail && !canSms) {
         result.skipped++;
         continue;
@@ -142,7 +146,7 @@ export class AppointmentReminderSender {
       if (canSms) {
         try {
           const text = renderReminderSms(entry, this.#firmName);
-          await this.#sms!.send({ to: assertSafePhoneNumber(entry.appointment.recipientPhone!), text });
+          await this.#sms!.send({ to: assertSafePhoneNumber(smsTo!), text });
           delivered = true;
         } catch (err) {
           errors.push(`sms: ${err instanceof Error ? err.message : String(err)}`);

@@ -1365,6 +1365,7 @@ async function refreshMatterOptions() {
     for (const c of cases) {
       const opt = document.createElement("option");
       opt.value = c.matterId;
+      if (c.title) opt.label = c.title;
       list.appendChild(opt);
     }
   } catch {
@@ -2649,14 +2650,19 @@ async function loadCases() {
     list.innerHTML = "";
     for (const item of items) {
       const li = document.createElement("li");
-      li.innerHTML = `<strong>Matter ${escapeHtml(item.matterId)}</strong>
+      // A matter record gives the row its title; the number stays beside it.
+      const heading = item.title
+        ? `<strong>${escapeHtml(item.title)}</strong> <span class="mono muted">${escapeHtml(item.matterId)}</span>`
+        : `<strong>Matter ${escapeHtml(item.matterId)}</strong>`;
+      const status = item.status && item.status !== "open" ? ` <span class="badge">${escapeHtml(item.status)}</span>` : "";
+      li.innerHTML = `${heading}${status}
         <span class="badge">${item.workProductCount} work product</span>
         <span class="badge">${item.documentCount} document${item.documentCount === 1 ? "" : "s"}</span>`;
       li.addEventListener("click", () => loadCaseDetail(item.matterId));
       list.appendChild(li);
     }
     if (items.length === 0) {
-      list.innerHTML = emptyHero(ICON_TRAY, "No cases yet", "Draft something or upload a document to a matter to see it here.");
+      list.innerHTML = emptyHero(ICON_TRAY, "No cases yet", "Open a matter record on the Conflicts panel, or draft or upload something under a matter number, to see it here.");
     }
   } catch (err) {
     showError(err.message);
@@ -2768,7 +2774,7 @@ async function loadCaseDetail(matterId) {
     const el = document.getElementById("caseDetail");
     el.innerHTML = `
       <div class="card">
-        <h3>Matter ${escapeHtml(matterId)}</h3>
+        <h3>${detail.title ? `${escapeHtml(detail.title)} <span class="mono muted">${escapeHtml(matterId)}</span>` : `Matter ${escapeHtml(matterId)}`}</h3>
         <div class="field-row">
           <label class="field grow">Upload a document
             <input id="caseUploadFile" type="file" />
