@@ -558,8 +558,10 @@ function deadlineRowHtml(d) {
       : d.confirmationState === "conflict"
         ? '<span class="badge rejected">sources disagree</span>'
         : '<span class="badge pending_review">only one source — not verified</span>';
+  // A closed matter's deadline is listed only while it's still ahead.
+  const closed = d.matterClosed ? ' <span class="badge">matter closed</span>' : "";
   return `<strong>${escapeHtml(DEADLINE_TYPE_LABEL[d.type] || d.type)}</strong>
-    <span class="badge">${escapeHtml(d.matterId)}</span> ${when} ${state}
+    <span class="badge">${escapeHtml(d.matterId)}</span> ${when} ${state}${closed}
     <div class="meta-tight">${escapeHtml(d.date)}${
       d.confirmationState === "conflict"
         ? ` · proposed ${escapeHtml([...new Set(d.calculations.map((c) => c.date))].join(" and "))}`
@@ -1822,7 +1824,7 @@ function downloadDeadlinesCsv() {
     showError("Nothing to export — load the \"Coming due\" list first.");
     return;
   }
-  const header = ["Matter ID", "Type", "Date", "Days away", "Overdue", "Verification"];
+  const header = ["Matter ID", "Type", "Date", "Days away", "Overdue", "Verification", "Matter closed"];
   const rows = lastUpcomingDeadlines.map((d) => [
     d.matterId,
     DEADLINE_TYPE_LABEL[d.type] || d.type,
@@ -1834,6 +1836,7 @@ function downloadDeadlinesCsv() {
       : d.confirmationState === "conflict"
         ? "sources disagree"
         : "only one source — not verified",
+    d.matterClosed ? "yes" : "no",
   ]);
   downloadCsv(`deadlines-coming-due-${new Date().toISOString().slice(0, 10)}.csv`, header, rows);
 }

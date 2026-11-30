@@ -1115,6 +1115,18 @@ Three further behaviours worth naming:
   until Friday to find out which is right.
 - **Reading the list writes nothing to the audit log**, so a dashboard
   polling it doesn't grow the log it might later be used to review.
+- **A closed matter's passed deadlines are history.** "A passed deadline
+  keeps appearing" was meant for live matters, and it applied to closed
+  ones too: a closed file's unchecked deadline sat near the top as
+  overdue for ever, on the panel, in the daily digest and in the
+  calendar file, ranked above the live risks. Now a deadline on a matter
+  whose record is closed is left out once every date proposed for it
+  has passed. One still ahead stays, badged "matter closed" (and noted in
+  the digest, the calendar file and the CSV), because a file closes on
+  judgment and the appeal window opens after it. The status is read
+  live (`matterStatus` on `ReviewGateService`), so reopening brings them
+  back. Closing warns about both (see "Closing a matter").
+  `test/closed-matter-deadlines.test.ts` pins it, over HTTP too.
 
 The panel's **"Download CSV"** button exports the same risk-ordered list
 currently loaded (matter, type, date, days away, overdue, verification
@@ -2832,6 +2844,16 @@ apply it to an invoice — both already exist).
 **Everything else is a warning, never a block.** An unpaid invoice is a
 perfectly ordinary reason to close a matter and keep chasing the debt;
 work product that never finished review may genuinely no longer need it.
+Tracked deadlines are named too: one still ahead stays on Coming due,
+marked as on a closed matter, and the warning says to check it isn't a
+deadline the closing itself starts, like an appeal. One that passed
+without two sources ever confirming it leaves Coming due with the close,
+and the warning says so. Verified live: closing the demo contract
+matter (after refunding its retainer, which the trust rule rightly
+demanded first) took its six-day-overdue unchecked deadline off Coming
+due with that warning, and closing the criminal matter left its
+arraignment ten days out on the list, badged "matter closed", at desktop
+and phone width with no errors.
 Those are the closing attorney's calls, and refusing them would only
 teach people to route around the close. The warnings come back *with*
 the successful close rather than instead of it.

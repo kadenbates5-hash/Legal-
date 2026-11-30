@@ -138,6 +138,9 @@ export class CalendarExportService {
             "Only one source has this date. Don't rely on it until a second, independent source confirms it " +
             `in Docket's Deadlines panel. Matter ${d.matterId}.`;
         }
+        // Listed only while still ahead; a phone calendar should say why
+        // a date on a file the firm closed is still there.
+        if (d.matterClosed) description += " The matter is closed in Docket; this date is still ahead.";
         events.push({
           uid: stableUid("deadline", `${d.matterId}::${d.type}`),
           summary,

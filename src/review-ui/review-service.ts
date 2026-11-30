@@ -1,7 +1,8 @@
 import { AccessDeniedError, ReviewGateError, type Actor } from "../core/types.js";
 import type { WorkProduct, WorkProductStatus } from "../core/review-gate.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
-import { todayIn } from "../core/calendar-date.js";
+import { isCalendarDate, todayIn } from "../core/calendar-date.js";
+import type { MatterStatus } from "../core/matters.js";
 import {
   DEADLINE_REQUIRES_REDUNDANT_VERIFICATION_FLAG,
   type DeadlineConflict,
@@ -98,11 +99,21 @@ export class ReviewGateService {
   #deadlineTracker: DeadlineTracker | undefined;
   /** The firm's zone, so "today" on the Coming due list is the firm's day — absent, UTC's. */
   #timeZone: string | undefined;
+  #matterStatus: ((matterId: string) => MatterStatus | undefined) | undefined;
 
-  constructor(store: WorkProductStore, deadlineTracker?: DeadlineTracker, options: { timeZone?: string } = {}) {
+  constructor(
+    store: WorkProductStore,
+    deadlineTracker?: DeadlineTracker,
+    options: {
+      timeZone?: string;
+      /** A matter's status from its record, so Coming due can tell a closed file from a live one. */
+      matterStatus?: (matterId: string) => MatterStatus | undefined;
+    } = {},
+  ) {
     this.#store = store;
     this.#deadlineTracker = deadlineTracker;
     this.#timeZone = options.timeZone;
+    this.#matterStatus = options.matterStatus;
   }
 
   listPendingReview(actor: Actor): WorkProductSummary[] {
@@ -296,11 +307,19 @@ export class ReviewGateService {
    * accessor. This is an inline check rather than a change to
    * `requireAttorney()` itself, which every other method here still uses
    * unmodified and must stay strictly attorney-only.
+   *
+   * **A closed matter's passed deadlines are history, not risk.** Kept on
+   * the list, they sat near the top as overdue for ever, in the panel,
+   * the daily digest and the calendar file, burying the live ones under
+   * files nobody would work again. A deadline on a closed matter is left
+   * out once every date proposed for it has passed. One still ahead stays,
+   * marked `matterClosed`, since a file closes on judgment and the appeal
+   * window opens after. Read live, so reopening brings them back.
    */
   listUpcomingDeadlines(
     actor: Actor,
     options: { withinDays?: number; today?: string } = {},
-  ): (UpcomingDeadline & { urgency: number })[] {
+  ): (UpcomingDeadline & { urgency: number; matterClosed?: true })[] {
     if (actor.role !== "attorney" && actor.role !== "system") {
       throw new AccessDeniedError(`review-gate UI is attorney-only (got role '${actor.role}')`);
     }
@@ -309,6 +328,11 @@ export class ReviewGateService {
     const upcoming = this.#deadlineTracker?.listUpcoming({ today, withinDays }) ?? [];
 
     return upcoming
+      .flatMap((d) => {
+        if (this.#matterStatus?.(d.matterId) !== "closed") return [d];
+        const stillAhead = d.calculations.some((c) => isCalendarDate(c.date) && c.date >= today);
+        return stillAhead ? [{ ...d, matterClosed: true as const }] : [];
+      })
       .map((d) => ({ ...d, urgency: deadlineUrgency(d) }))
       .sort((a, b) => b.urgency - a.urgency || a.date.localeCompare(b.date));
   }

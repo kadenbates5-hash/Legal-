@@ -311,7 +311,12 @@ if (seeded) {
   await saveSystemState(store, state);
 }
 
-const service = new ReviewGateService(state.workProductStore, state.deadlineTracker, { timeZone: FIRM_TIME_ZONE });
+const service = new ReviewGateService(state.workProductStore, state.deadlineTracker, {
+  timeZone: FIRM_TIME_ZONE,
+  // A closed matter's passed deadlines leave Coming due (and the digest
+  // and calendar file, which read the same list).
+  matterStatus: (matterId) => state.matters.get(matterId)?.status,
+});
 
 /**
  * Backs the dashboard's "Live Intake Demo" panel — see intake-demo.ts.
@@ -441,6 +446,7 @@ const matters = new MattersService({
   trust: state.trustLedger,
   invoices: state.invoices,
   workProducts: state.workProductStore,
+  deadlines: state.deadlineTracker,
   ...(fileRetentionYears > 0 ? { retentionYears: fileRetentionYears } : {}),
   timeZone: FIRM_TIME_ZONE,
 });

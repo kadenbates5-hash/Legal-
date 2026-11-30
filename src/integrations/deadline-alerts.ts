@@ -49,6 +49,8 @@ interface UpcomingDeadlineEntry {
   confirmationState: "unconfirmed" | "confirmed" | "conflict";
   overdue: boolean;
   urgency: number;
+  /** Set on a deadline still ahead on a matter that has been closed. */
+  matterClosed?: boolean;
   /** Only present when the system credential fetched this list and the matter's responsible attorney has an email on file — see server.ts's enrichment of this route. */
   responsibleAttorneyEmail?: string;
 }
@@ -94,7 +96,7 @@ export function renderDeadlineDigest(
     "",
     ...deadlines.map((d) => {
       const label = TYPE_LABEL[d.type] ?? d.type;
-      return `- Matter ${d.matterId}: ${label} on ${d.date} (${describeTiming(d)}) — ${STATE_LABEL[d.confirmationState]}`;
+      return `- Matter ${d.matterId}: ${label} on ${d.date} (${describeTiming(d)}) — ${STATE_LABEL[d.confirmationState]}${d.matterClosed ? " (matter closed)" : ""}`;
     }),
     "",
     "This is an automated digest reflecting current system state — it is not a substitute for reviewing the Deadlines panel directly.",

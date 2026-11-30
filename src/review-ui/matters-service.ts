@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { assertListLength, assertTextLength, LIST_LIMITS, TEXT_LIMITS } from "../core/text-limits.js";
 import { AccessDeniedError, type Actor } from "../core/types.js";
-import { todayIn } from "../core/calendar-date.js";
+import { isCalendarDate, todayIn } from "../core/calendar-date.js";
 import type { AccessControl } from "../core/access-control.js";
 import { diffFields, type AuditLog } from "../core/audit.js";
 import {
@@ -17,6 +17,7 @@ import {
 import type { TrustLedger } from "../core/trust-ledger.js";
 import type { InvoiceStore } from "../core/invoicing.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
+import { MAX_UPCOMING_HORIZON_DAYS, type DeadlineTracker } from "../core/deadline.js";
 import {
   normalizeName,
   redactRestrictedHit,
@@ -166,6 +167,7 @@ export class MattersService {
   #trust: TrustLedger | undefined;
   #invoices: InvoiceStore | undefined;
   #workProducts: WorkProductStore | undefined;
+  #deadlines: DeadlineTracker | undefined;
   #retentionYears: number;
   #timeZone: string | undefined;
 
@@ -179,6 +181,8 @@ export class MattersService {
     /** Consulted for closing *warnings* only — an unpaid bill never blocks a close. */
     invoices?: InvoiceStore;
     workProducts?: WorkProductStore;
+    /** Also for warnings: what closing does to the matter's tracked deadlines. */
+    deadlines?: DeadlineTracker;
     /** How long a closed file is kept. 0 records no retention date at all. */
     retentionYears?: number;
     /**
@@ -195,6 +199,7 @@ export class MattersService {
     this.#trust = params.trust;
     this.#invoices = params.invoices;
     this.#workProducts = params.workProducts;
+    this.#deadlines = params.deadlines;
     this.#retentionYears = checkedRetentionYears(params.retentionYears, "retentionYears");
     this.#timeZone = params.timeZone;
   }
@@ -394,10 +399,10 @@ export class MattersService {
       );
     }
 
-    const warnings = this.#closingWarnings(matterId);
+    const closedOn = todayIn(this.#timeZone);
+    const warnings = this.#closingWarnings(matterId, closedOn);
     const years =
       params.retentionYears === undefined ? this.#retentionYears : checkedRetentionYears(params.retentionYears, "retentionYears");
-    const closedOn = todayIn(this.#timeZone);
     const matter = this.#store.upsert(matterId, {
       status: "closed",
       closingNote: params.closingNote.trim(),
@@ -445,8 +450,27 @@ export class MattersService {
   }
 
   /** What an attorney should know before closing — surfaced, never enforced. */
-  #closingWarnings(matterId: string): string[] {
+  #closingWarnings(matterId: string, today: string): string[] {
     const warnings: string[] = [];
+
+    // Coming due keeps a closed matter's deadline only while a date
+    // proposed for it is still ahead, so say what closing does to each.
+    const deadlines = (this.#deadlines?.listUpcoming({ today, withinDays: MAX_UPCOMING_HORIZON_DAYS }) ?? []).filter(
+      (d) => d.matterId === matterId,
+    );
+    const ahead = deadlines.filter((d) => d.calculations.some((c) => isCalendarDate(c.date) && c.date >= today));
+    if (ahead.length > 0) {
+      const which = ahead.map((d) => `${d.type.replaceAll("_", " ")} on ${d.date}`).join(", ");
+      warnings.push(
+        `${ahead.length} tracked deadline(s) are still ahead (${which}). They stay on Coming due, marked as on a closed matter, until they pass — check none is a deadline the closing itself starts, like an appeal.`,
+      );
+    }
+    const passedUnchecked = deadlines.filter((d) => !ahead.includes(d) && d.confirmationState !== "confirmed");
+    if (passedUnchecked.length > 0) {
+      warnings.push(
+        `${passedUnchecked.length} tracked deadline(s) passed without two sources ever confirming the date. Closing takes them off Coming due.`,
+      );
+    }
 
     const outstanding = (this.#invoices?.listByMatter(matterId) ?? []).filter(
       (i) => (i.status === "sent" || i.status === "partially_paid") && this.#invoices!.totals(i.id).balanceCents > 0,
