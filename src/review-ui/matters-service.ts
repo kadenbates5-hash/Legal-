@@ -554,12 +554,8 @@ export class MattersService {
     return report;
   }
 
+  /** For filtering a listing: the same decision as `authorize()`, with no entry per row. */
   #canSee(actor: Actor, matterId: string): boolean {
-    try {
-      this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-      return true;
-    } catch {
-      return false;
-    }
+    return this.#accessControl.permits(actor, matterId, "case_file");
   }
 }

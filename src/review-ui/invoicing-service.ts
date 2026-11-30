@@ -162,11 +162,8 @@ export class InvoicingService {
       if (invoice.status !== "sent" && invoice.status !== "partially_paid") continue;
       const totals = this.#store.totals(invoice.id);
       if (totals.balanceCents <= 0) continue;
-      try {
-        this.#accessControl.authorize({ actor, matterId: invoice.matterId, category: "billing_internal" });
-      } catch {
-        continue;
-      }
+      // A listing writes nothing per row; opening the invoice is authorized.
+      if (!this.#accessControl.permits(actor, invoice.matterId, "billing_internal")) continue;
       if (!this.#listable(actor, invoice)) continue;
       const daysOverdue = invoice.dueDate && invoice.dueDate < today ? daysBetween(invoice.dueDate, today) : 0;
       const reminders = invoice.deliveries.filter((d) => d.kind === "reminder");
@@ -919,12 +916,7 @@ export class InvoicingService {
     const reachable = new Map<string, boolean>();
     const canReach = (matterId: string): boolean => {
       if (!reachable.has(matterId)) {
-        try {
-          this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
-          reachable.set(matterId, true);
-        } catch {
-          reachable.set(matterId, false);
-        }
+        reachable.set(matterId, this.#accessControl.permits(actor, matterId, "billing_internal"));
       }
       return reachable.get(matterId)!;
     };

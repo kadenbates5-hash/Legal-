@@ -1,4 +1,4 @@
-import { assertMatterId } from "./matter-id.js";
+import { assertMatterId, matterIdProblem } from "./matter-id.js";
 import { AccessDeniedError, type Actor } from "./types.js";
 import type { AuditLog } from "./audit.js";
 
@@ -126,8 +126,17 @@ export class AccessControl {
    * items, say — without logging one denial per row on every page load.
    * Asking for a specific restricted item goes through `authorize()`, so
    * the attempt is on the record.
+   *
+   * It's also what a *listing* filters its rows with. Listings used to
+   * call `authorize()` per row, which writes an entry per row, grant or
+   * denial, for every role: one look at the receivables wrote one entry
+   * per outstanding invoice, and a paralegal's matter autocomplete one
+   * denial per matter the firm has, on nearly every panel. A malformed
+   * matter ID (saved before `core/matter-id.ts`) is never permitted, so
+   * listings still leave those records out, as `authorize()` did.
    */
   permits(actor: Actor, matterId: string, category: FieldCategory): boolean {
+    if (matterIdProblem(matterId) !== undefined) return false;
     return this.#checkDenial(actor, matterId, category) === undefined;
   }
 

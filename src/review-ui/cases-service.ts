@@ -125,13 +125,8 @@ export class CasesService {
 
     if (actor.role === "attorney") return [...all];
 
-    return [...all].filter((matterId) => {
-      try {
-        this.#accessControl.authorize({ actor, matterId, category: "case_file" });
-        return true;
-      } catch {
-        return false;
-      }
-    });
+    // `permits()`, not `authorize()`: a listing writes nothing per row.
+    // Opening one matter still goes through `authorize()` in getCase().
+    return [...all].filter((matterId) => this.#accessControl.permits(actor, matterId, "case_file"));
   }
 }

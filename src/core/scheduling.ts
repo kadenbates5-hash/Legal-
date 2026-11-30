@@ -393,15 +393,15 @@ export class SchedulingService {
     this.#accessControl?.authorize({ actor, matterId, category: "scheduling" });
   }
 
-  /** Same check as `#authorize`, as a boolean for filtering a list rather than rejecting a single request. */
+  /**
+   * Same check as `#authorize`, as a boolean for filtering a list rather
+   * than rejecting a single request, and with no audit entry per row: a
+   * list of appointments used to write one per appointment scanned, even
+   * the due-reminder list that returned none of them.
+   */
   #canSee(actor: Actor, matterId: string): boolean {
     if (!this.#accessControl) return true;
-    try {
-      this.#accessControl.authorize({ actor, matterId, category: "scheduling" });
-      return true;
-    } catch {
-      return false;
-    }
+    return this.#accessControl.permits(actor, matterId, "scheduling");
   }
 
   #assertBusinessHours(at: Date, allowOutsideBusinessHours?: boolean): void {

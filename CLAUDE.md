@@ -3338,6 +3338,26 @@ matter, and two of them are new:
   unassignment, and every money movement (trust, invoices, payroll,
   time clock). Passwords never appear, and a refused action logs the
   denial rather than a phantom success.
+- **Looking at a list isn't an entry per row.** Listings filtered their
+  rows with `authorize()`, which writes an entry on every call, grant or
+  denial, for every role: Cases (for anyone but an attorney), matter
+  records, outstanding invoices, refunds owed, appointments and due
+  reminders. The matter autocomplete reads the Cases list on nearly
+  every panel. Measured on a running server with 42 matters, 30 sent
+  invoices and 30 appointments, one short session (Home, Cases,
+  Invoices, Scheduling, Conflicts) wrote 133 entries as an attorney and
+  427 as a paralegal, 416 of them denials for matters the paralegal was
+  never asking about. At a real firm's size that's thousands per page
+  view, in a log that is hash-chained, never shortened and rewritten
+  with the state file on every save, burying the entries anyone would
+  look for. Listings now filter with `AccessControl.permits()`, the same
+  decision with nothing written, which is what its own comment said it
+  was for. Opening one record still goes through `authorize()` and is
+  on the record, grant or refusal. `permits()` also refuses a malformed
+  matter ID now, so listings still leave those old records out, as
+  `authorize()` did. Search keeps its per-search cache and its one
+  entry per query. The same session now writes one entry, the sign-in.
+  `test/listing-audit-noise.test.ts` pins each listing.
 
 ### Anchoring — the part the chain can't do alone
 
