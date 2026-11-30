@@ -17,8 +17,48 @@ import {
 import type { TrustLedger } from "../core/trust-ledger.js";
 import type { InvoiceStore } from "../core/invoicing.js";
 import type { WorkProductStore } from "../core/work-product-store.js";
-import { redactRestrictedHit, type ConflictAuditReport, type ConflictCheckResult, type ConflictChecker } from "../core/conflicts.js";
-import type { PartyRole } from "../core/matters.js";
+import {
+  normalizeName,
+  redactRestrictedHit,
+  type ConflictAuditReport,
+  type ConflictCheckResult,
+  type ConflictChecker,
+  type ConflictHit,
+} from "../core/conflicts.js";
+import type { MatterParty, PartyRole } from "../core/matters.js";
+
+/**
+ * What a save screened: the client and adverse parties new to the record
+ * (or whose side changed), checked against every other matter. Returned
+ * with the save, never instead of it.
+ */
+export interface NewPartyScreen {
+  /** How many parties were screened. */
+  screened: number;
+  hits: ConflictHit[];
+  requiresAttorneyReview: boolean;
+}
+
+/**
+ * The client and adverse parties on `after` that `before` didn't have on
+ * that side: someone newly added, or someone moved from related to
+ * adverse, or from adverse to client. Compared by normalized name, so
+ * "Smith, John" saved again as "John Smith" isn't new. Related parties
+ * aren't screened, the same scope as the firm-wide audit.
+ */
+export function partiesNewToRecord(before: readonly MatterParty[] | undefined, after: readonly MatterParty[]): MatterParty[] {
+  const key = (p: MatterParty) => `${String(p.role).trim().toLowerCase()}::${normalizeName(p.name).normalized}`;
+  const had = new Set((before ?? []).map(key));
+  const seen = new Set<string>();
+  return after.filter((p) => {
+    const role = String(p.role).trim().toLowerCase();
+    if (role !== "client" && role !== "adverse") return false;
+    const k = key(p);
+    if (had.has(k) || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
 
 /**
  * Refusing to close a matter isn't a malformed request or an access
@@ -242,7 +282,7 @@ export class MattersService {
    * every future conflicts check, so letting them be edited more widely
    * would let someone quietly weaken the firm's screening.
    */
-  upsert(actor: Actor, matterId: string, input: MatterInput): Matter {
+  upsert(actor: Actor, matterId: string, input: MatterInput): Matter & { newPartyScreen?: NewPartyScreen } {
     requireAttorney(actor, "editing a matter record");
     // Read the record *before* the write, so the audit entry can say what
     // actually changed rather than only that something did. Party lists
@@ -279,7 +319,42 @@ export class MattersService {
       detail: `status=${record.status} parties=${record.parties.length}`,
       ...(changes.length ? { changes } : {}),
     });
-    return record;
+    const newPartyScreen = this.#screenNewParties(actor, before, record);
+    return newPartyScreen ? { ...record, newPartyScreen } : record;
+  }
+
+  /**
+   * A party added to a matter after it was opened was screened by nobody
+   * until someone next ran the firm-wide audit, and that's how a firm ends
+   * up on both sides of someone. So a save screens every client and
+   * adverse party new to the record, against every other matter (Rule
+   * 1.10 makes that the scope). It never blocks the save: the party is
+   * on the matter either way, and refusing to record them would hide the
+   * conflict rather than remove it. Audited with the counts; the names
+   * are already in the save's own diff.
+   */
+  #screenNewParties(actor: Actor, before: Matter | undefined, after: Matter): NewPartyScreen | undefined {
+    const added = partiesNewToRecord(before?.parties, after.parties);
+    if (added.length === 0) return undefined;
+    const result = this.#checker.check({
+      names: added.map((p) => p.name),
+      roleByName: Object.fromEntries(added.map((p) => [p.name, p.role])),
+      excludeMatterId: after.matterId,
+    });
+    const count = (severity: ConflictHit["severity"]) => result.hits.filter((h) => h.severity === severity).length;
+    this.#auditLog.append({
+      actor,
+      matterId: after.matterId,
+      action: "matter_new_parties_screened",
+      detail:
+        `parties=${added.length} hits=${result.hits.length} direct=${count("direct")} formerClient=${count("former_client")} ` +
+        `requiresAttorneyReview=${result.requiresAttorneyReview}`,
+    });
+    return {
+      screened: added.length,
+      hits: result.hits.map((h) => (h.restricted && !this.#accessControl.permits(actor, h.matterId, "high_sensitivity") ? redactRestrictedHit(h) : h)),
+      requiresAttorneyReview: result.requiresAttorneyReview,
+    };
   }
 
   /**

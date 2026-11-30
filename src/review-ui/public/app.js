@@ -5523,23 +5523,55 @@ async function runConflictCheck() {
         : `<p class="subtitle-inline">No matches in the firm's recorded matters. Note this only covers matters that have been written down here.</p>`;
 
     hitList.innerHTML = "";
-    for (const h of result.hits) {
-      hitList.appendChild(
-        (() => {
-          const li = document.createElement("li");
-          li.classList.add("static");
-          li.innerHTML = `<span class="badge ${SEVERITY_BADGE[h.severity] || ""}">${escapeHtml(SEVERITY_LABEL[h.severity] || h.severity)}</span>
-            <span class="badge">${escapeHtml(h.matchStrength)} match</span>${h.restricted ? ` <span class="badge rejected">high sensitivity — restricted</span>` : ""}
-            <strong>${escapeHtml(h.searchedName)}</strong> ↔ <strong>${escapeHtml(h.matchedName)}</strong>
-            <div class="mt-xs">${escapeHtml(h.matterTitle)} <span class="badge">${escapeHtml(h.matterId)}</span> <span class="badge">${escapeHtml(h.matterStatus)}</span></div>
-            <div class="meta-tight">${escapeHtml(h.explanation)}</div>`;
-          return li;
-        })(),
-      );
-    }
+    for (const h of result.hits) hitList.appendChild(conflictHitItem(h));
     if (result.hits.length === 0) hitList.innerHTML = '<li class="static empty">No matches.</li>';
   } catch (err) {
     showError(err.message);
+  }
+}
+
+/** One conflicts hit as a list row: shared by a check and by the screen a save runs. */
+function conflictHitItem(h) {
+  const li = document.createElement("li");
+  li.classList.add("static");
+  li.innerHTML = `<span class="badge ${SEVERITY_BADGE[h.severity] || ""}">${escapeHtml(SEVERITY_LABEL[h.severity] || h.severity)}</span>
+    <span class="badge">${escapeHtml(h.matchStrength)} match</span>${h.restricted ? ` <span class="badge rejected">high sensitivity — restricted</span>` : ""}
+    <strong>${escapeHtml(h.searchedName)}</strong> ↔ <strong>${escapeHtml(h.matchedName)}</strong>
+    <div class="mt-xs">${escapeHtml(h.matterTitle)} <span class="badge">${escapeHtml(h.matterId)}</span> <span class="badge">${escapeHtml(h.matterStatus)}</span></div>
+    <div class="meta-tight">${escapeHtml(h.explanation)}</div>`;
+  return li;
+}
+
+/*
+ * What saving a matter record screened: the client and adverse parties new
+ * to it (or moved to another side), against every other matter. The save
+ * has already happened; this says whether anyone just added needs an
+ * attorney's look before the firm goes further.
+ */
+function renderNewPartyScreen(screen) {
+  const box = document.getElementById("matterSaveScreen");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!screen) return;
+  const n = screen.screened;
+  const who = n === 1 ? "the party you added" : `the ${n} parties you added`;
+  const heading = document.createElement("div");
+  if (screen.requiresAttorneyReview) {
+    heading.className = "flags";
+    heading.innerHTML = `<strong>Possible conflict.</strong> ${escapeHtml(who[0].toUpperCase() + who.slice(1))} matched another matter on the other side. The record is saved; an attorney should clear this before the firm acts on the matter.`;
+  } else if (screen.hits.length) {
+    heading.className = "subtitle-inline";
+    heading.textContent = `Screened ${who}: ${screen.hits.length} match(es) on other matters, none adverse. Confirm they're the same people.`;
+  } else {
+    heading.className = "subtitle-inline";
+    heading.textContent = `Screened ${who} against every other matter: no matches.`;
+  }
+  box.appendChild(heading);
+  if (screen.hits.length) {
+    const list = document.createElement("ul");
+    list.className = "list";
+    for (const h of screen.hits) list.appendChild(conflictHitItem(h));
+    box.appendChild(list);
   }
 }
 
@@ -5876,6 +5908,8 @@ async function loadRetentionDue() {
 
 async function loadMatterRecord() {
   showError("");
+  // A screen belongs to the save that ran it, not to whichever record is opened next.
+  renderNewPartyScreen(undefined);
   try {
     const id = document.getElementById("matterRecordId").value.trim();
     if (!id) return;
@@ -5935,7 +5969,7 @@ async function saveMatterRecord() {
       ...linesOf("matterRelated").map((line) => lineToParty(line, "related")),
     ].map((party) => ({ ...party, highSensitivity: false }));
     parties.push(...linesOf("matterRestricted").map(restrictedLineToParty));
-    await api(`/api/matters/${encodeURIComponent(id)}`, {
+    const saved = await api(`/api/matters/${encodeURIComponent(id)}`, {
       method: "PUT",
       body: JSON.stringify({
         title: document.getElementById("matterTitle").value.trim(),
@@ -5954,9 +5988,21 @@ async function saveMatterRecord() {
         parties,
       }),
     });
+    // A save that added nobody leaves an earlier warning where it is: fixing
+    // a typo in the title mustn't make a possible conflict disappear. It
+    // goes when another record is opened.
+    if (saved.newPartyScreen) renderNewPartyScreen(saved.newPartyScreen);
     await loadMatterList();
     await refreshMatterOptions();
-    showToast("Matter record saved.", "success");
+    const screen = saved.newPartyScreen;
+    showToast(
+      screen?.requiresAttorneyReview
+        ? "Saved — but a party you added may be a conflict. See below the form."
+        : screen
+          ? `Saved. ${screen.screened === 1 ? "The party you added was" : `The ${screen.screened} parties you added were`} screened against every other matter.`
+          : "Matter record saved.",
+      screen?.requiresAttorneyReview ? "error" : "success",
+    );
   } catch (err) {
     showError(err.message);
   }

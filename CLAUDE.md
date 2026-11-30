@@ -2625,6 +2625,30 @@ any client or adversary actually was.
     party line can end in `— note` (or `-- note`), so the form can now
     show everything it saves. `test/matter-party-lines.test.ts` runs the
     page's own `partyToLine`/`lineToParty` to pin the round trip.
+  - **A party added to a record is screened when it's saved.** A check
+    screens names someone thinks to type into it. A party added to a
+    matter later (the other side's insurer, a co-defendant moved over
+    from related) was screened by nobody until the firm-wide audit next
+    ran, and that's how a firm ends up on both sides of someone.
+    `MattersService.upsert()` now screens every client or adverse party
+    that's new to the record, or has changed side, against every other
+    matter (`partiesNewToRecord()`, compared by `normalizeName()`, so
+    "Ruiz, Maria" is not a new Maria Ruiz). Related parties aren't
+    screened, as in the audit. The save always goes through: the
+    engagement is what it is, and refusing to write it down would hide
+    the conflict, not remove it. The hits come back with the record
+    (`newPartyScreen`), redacted for a restricted party as a check's
+    are. The Conflicts panel shows them under the form, with a toast
+    that says so. A later save that adds nobody leaves the warning on
+    screen, so fixing a title doesn't make it disappear. It goes when
+    another record is opened. Each screen is audited as
+    `matter_new_parties_screened`, with counts only, since the names
+    are already in the save's own diff. A save that adds nobody (a
+    title fix, a re-save) screens nothing and writes nothing extra.
+    `test/matter-save-screen.test.ts` pins it, over HTTP too. Verified
+    live: adding the seed's client "Jordan Smith" as adverse on the
+    contract matter saved, toasted, and showed the Rule 1.7 hit under
+    the form, at desktop and phone width with no errors.
 
 ### Firm-wide conflicts audit
 
