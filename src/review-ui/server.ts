@@ -51,6 +51,7 @@ import type { TimeClockService } from "./time-clock-service.js";
 import { TimeClockError, type BucketKind } from "../core/time-clock.js";
 import { InvoicingError, type LineItemSource, type PaymentMethod } from "../core/invoicing.js";
 import { PayrollError } from "../core/payroll.js";
+import { BillingHoursError } from "../core/billing-hours.js";
 import { TrustAccountingError, type TrustEntryType } from "../core/trust-ledger.js";
 import { EsignatureError } from "../core/esignature.js";
 import { ProtectiveOrderError } from "../core/protective-order.js";
@@ -442,6 +443,8 @@ function errorStatus(err: unknown): number {
   if (err instanceof HighSensitivityError) return 409;
   if (err instanceof AssistantBusyError) return 409;
   if (err instanceof PayrollError) return 400;
+  // "This time is billed on an invoice" is the record saying no.
+  if (err instanceof BillingHoursError) return err.kind === "conflict" ? 409 : 404;
   if (err instanceof OnCallError) return { invalid: 400, not_found: 404, conflict: 409 }[err.kind];
   if (err instanceof TimeClockError) {
     // The error says which it is; "already clocked in" / "already posted"

@@ -66,6 +66,14 @@ export interface InvoiceLineItem {
    * double-billing a client is not a mistake to leave to vigilance.
    */
   readonly sourceEntryId: string | undefined;
+  /**
+   * The line repeats time in the high-sensitivity tier
+   * (core/high-sensitivity.ts), so the invoice is in the tier too. Set
+   * when the line is made from marked time, and afterwards when its entry
+   * is marked or a marked entry is deleted, so the invoice stays out of
+   * reach once the entry it came from is gone. Never taken off.
+   */
+  readonly highSensitivity?: true;
 }
 
 /**
@@ -251,6 +259,7 @@ export class InvoiceStore {
       workedOn?: string;
       timekeeperId?: string;
       sourceEntryId?: string;
+      highSensitivity?: boolean;
     },
   ): InvoiceLineItem {
     const invoice = this.#require(invoiceId);
@@ -291,9 +300,28 @@ export class InvoiceStore {
       workedOn: params.workedOn,
       timekeeperId: params.timekeeperId,
       sourceEntryId: params.sourceEntryId,
+      ...(params.highSensitivity === true ? { highSensitivity: true as const } : {}),
     });
     invoice.lineItems.push(item);
     return item;
+  }
+
+  /**
+   * Marks every line made from this time entry, on any invoice in any
+   * state, as repeating high-sensitivity time. It changes nothing the
+   * bill says (a sent invoice's lines stay as issued), only who on staff
+   * may read it. Returns how many lines it marked.
+   */
+  markLinesFromEntry(entryId: string): number {
+    let marked = 0;
+    for (const invoice of this.#invoices.values()) {
+      invoice.lineItems = invoice.lineItems.map((line) => {
+        if (line.sourceEntryId !== entryId || line.highSensitivity === true) return line;
+        marked++;
+        return Object.freeze({ ...line, highSensitivity: true as const });
+      });
+    }
+    return marked;
   }
 
   removeLineItem(invoiceId: string, lineItemId: string): void {

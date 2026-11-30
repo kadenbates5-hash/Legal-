@@ -1,7 +1,8 @@
 import { AccessDeniedError, type Actor } from "../core/types.js";
 import type { AccessControl } from "../core/access-control.js";
 import type { AuditLog } from "../core/audit.js";
-import { BillingHoursStore, type BillingHoursEntry } from "../core/billing-hours.js";
+import { BillingHoursError, BillingHoursStore, type BillingHoursEntry } from "../core/billing-hours.js";
+import type { InvoiceStore } from "../core/invoicing.js";
 
 function requireBillingRole(actor: Actor): void {
   if (actor.role !== "paralegal" && actor.role !== "attorney") {
@@ -23,11 +24,24 @@ export class BillingHoursService {
   #accessControl: AccessControl;
   #store: BillingHoursStore;
   #auditLog: AuditLog | undefined;
+  #invoices: Pick<InvoiceStore, "billedEntryIds" | "markLinesFromEntry" | "listByMatter"> | undefined;
 
-  constructor(params: { accessControl: AccessControl; store: BillingHoursStore; auditLog?: AuditLog }) {
+  /**
+   * `invoices` is the bills this time goes onto. With it, marking an
+   * entry marks the invoice lines made from it, so a bill stays in the
+   * tier after its entry is gone, and time a live bill rests on can't be
+   * deleted.
+   */
+  constructor(params: {
+    accessControl: AccessControl;
+    store: BillingHoursStore;
+    auditLog?: AuditLog;
+    invoices?: Pick<InvoiceStore, "billedEntryIds" | "markLinesFromEntry" | "listByMatter">;
+  }) {
     this.#accessControl = params.accessControl;
     this.#store = params.store;
     this.#auditLog = params.auditLog;
+    this.#invoices = params.invoices;
   }
 
   /**
@@ -85,23 +99,45 @@ export class BillingHoursService {
     const entry = this.#requireOnMatter(matterId, id);
     if (entry.highSensitivity) return { ...entry };
     const marked = this.#store.markHighSensitivity(entry.id);
+    // Any bill it's already on repeats the description, so its lines are
+    // marked too: the bill then stays in the tier even once this entry
+    // is deleted.
+    this.#invoices?.markLinesFromEntry(entry.id);
     this.#auditMarked(actor, marked);
     return marked;
   }
 
+  /**
+   * Time a draft or issued bill rests on can't be deleted: the bill would
+   * charge for hours the timekeeping record no longer shows. Take the
+   * line off the draft, or void the invoice, first. Time on a void
+   * invoice is free again, as it is for re-billing.
+   */
   deleteEntry(actor: Actor, matterId: string, id: string): void {
     requireBillingRole(actor);
     this.#accessControl.authorize({ actor, matterId, category: "billing_internal" });
     const entry = this.#requireOnMatter(matterId, id);
     // By id, a restricted entry goes through authorize(), so a refusal is on the record.
     if (entry.highSensitivity) this.#accessControl.authorize({ actor, matterId, category: "high_sensitivity" });
+    if (this.#invoices?.billedEntryIds(matterId).has(entry.id)) {
+      const on = this.#invoices
+        .listByMatter(matterId)
+        .find((i) => i.status !== "void" && i.lineItems.some((l) => l.sourceEntryId === entry.id));
+      throw new BillingHoursError(
+        `this time is billed on invoice ${on?.number ?? "(unknown)"} — remove the line from the draft, or void the invoice, before deleting it`,
+        "conflict",
+      );
+    }
+    // A void invoice can still carry a line made from this entry. If the
+    // entry is in the tier, the line keeps the mark the entry took with it.
+    if (entry.highSensitivity) this.#invoices?.markLinesFromEntry(entry.id);
     this.#store.delete(id);
   }
 
   #requireOnMatter(matterId: string, id: string): BillingHoursEntry {
     const entry = this.#store.get(id);
     if (!entry || entry.matterId !== matterId) {
-      throw new Error(`no billing entry '${id}' on matter '${matterId}'`);
+      throw new BillingHoursError(`no billing entry '${id}' on matter '${matterId}'`, "not_found");
     }
     return entry;
   }

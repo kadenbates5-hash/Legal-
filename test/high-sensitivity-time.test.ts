@@ -4,7 +4,7 @@ import type { Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { AuditLog } from "../src/core/audit.js";
 import { AccessControl } from "../src/core/access-control.js";
-import { BillingHoursStore, billsRestrictedTime } from "../src/core/billing-hours.js";
+import { BillingHoursError, BillingHoursStore, billsRestrictedTime } from "../src/core/billing-hours.js";
 import { InvoiceStore } from "../src/core/invoicing.js";
 import { TrustLedger } from "../src/core/trust-ledger.js";
 import { MatterStore } from "../src/core/matters.js";
@@ -38,8 +38,8 @@ function setup() {
   accessControl.assignParalegal("p1", "m1", { highSensitivityGranted: true });
   accessControl.assignParalegal("p2", "m1");
   const store = new BillingHoursStore();
-  const hours = new BillingHoursService({ accessControl, store, auditLog });
   const invoices = new InvoiceStore();
+  const hours = new BillingHoursService({ accessControl, store, auditLog, invoices });
   const invoicing = new InvoicingService({
     store: invoices,
     accessControl,
@@ -127,6 +127,104 @@ describe("invoices", () => {
     s.invoicing.send(attorney, "m1", bill.id);
     expect(s.invoicing.listOutstanding(cleared).map((r) => r.id)).toEqual([bill.id]);
     expect(s.invoicing.listOutstanding(assigned)).toEqual([]);
+  });
+});
+
+describe("a bill after its time entry is gone", () => {
+  it("stays in the tier: a line made from restricted time carries the mark itself", () => {
+    const s = setup();
+    const bill = s.invoicing.createDraft(attorney, "m1", {});
+    const lines = s.invoicing.addTimeFromBillingHours(attorney, "m1", bill.id, 25000).lineItems;
+    expect(lines.find((l) => l.sourceEntryId === s.proffer.id)?.highSensitivity).toBe(true);
+    expect("highSensitivity" in lines.find((l) => l.sourceEntryId === s.ordinary.id)!).toBe(false);
+    // Void it, which frees the time, and delete the restricted entry.
+    s.invoicing.void(attorney, "m1", bill.id, "Reissuing");
+    s.hours.deleteEntry(cleared, "m1", s.proffer.id);
+    expect(s.store.get(s.proffer.id)).toBeUndefined();
+    // The void bill still says "Proffer prep with CI-14", so it's still out of reach.
+    expect(s.invoicing.listForMatter(assigned, "m1")).toEqual([]);
+    expect(() => s.invoicing.get(assigned, "m1", bill.id)).toThrow(AccessDeniedError);
+    const timeline = new MatterTimelineService({ accessControl: s.accessControl, workProducts: new WorkProductStore(), documents: new DocumentStore(), invoices: s.invoices });
+    expect(timeline.timeline(assigned, "m1").items.filter((i) => i.kind === "invoice")).toEqual([]);
+    expect(s.invoicing.listForMatter(cleared, "m1").map((i) => i.id)).toEqual([bill.id]);
+    // And the mark is kept when the state is saved and loaded.
+    const reloaded = InvoiceStore.fromSnapshot(JSON.parse(JSON.stringify(s.invoices.toSnapshot())));
+    expect(billsRestrictedTime(reloaded.get(bill.id)!.lineItems)).toBe(true);
+  });
+
+  it("stays in the tier when the time was marked after it was billed", () => {
+    const s = setup();
+    const bill = s.invoicing.createDraft(assigned, "m1", {});
+    s.invoicing.addTimeFromBillingHours(assigned, "m1", bill.id, 25000); // only the ordinary entry, for p2
+    s.invoicing.send(attorney, "m1", bill.id);
+    s.hours.markHighSensitivity(assigned, "m1", s.ordinary.id);
+    // Marking stamps the sent bill's line without changing what it says.
+    const line = s.invoices.get(bill.id)!.lineItems[0]!;
+    expect(line).toMatchObject({ highSensitivity: true, description: "Reviewed discovery index", amountCents: 37500 });
+    s.invoicing.void(attorney, "m1", bill.id, "Sent to the wrong address");
+    s.hours.deleteEntry(attorney, "m1", s.ordinary.id);
+    expect(s.invoicing.listForMatter(assigned, "m1")).toEqual([]);
+  });
+
+  it("an entry marked before lines were stamped gives its mark to them when it's deleted", () => {
+    const s = setup();
+    const bill = s.invoicing.createDraft(attorney, "m1", {});
+    s.invoices.addLineItem(bill.id, { description: "Proffer prep with CI-14 (J. Delgado)", source: "time", quantityMilli: 2000, unitAmountCents: 25000, sourceEntryId: s.proffer.id });
+    s.invoicing.void(attorney, "m1", bill.id, "Reissuing");
+    expect("highSensitivity" in s.invoices.get(bill.id)!.lineItems[0]!).toBe(false);
+    s.hours.deleteEntry(attorney, "m1", s.proffer.id);
+    expect(s.invoices.get(bill.id)!.lineItems[0]!.highSensitivity).toBe(true);
+    expect(s.invoicing.listForMatter(assigned, "m1")).toEqual([]);
+  });
+
+  it("isn't something the client's copy mentions", () => {
+    const s = setup();
+    s.accessControl.grantClientAccess("c1", "m1");
+    const bill = s.invoicing.createDraft(attorney, "m1", {});
+    s.invoicing.addTimeFromBillingHours(attorney, "m1", bill.id, 25000);
+    s.invoicing.send(attorney, "m1", bill.id);
+    const copy = s.invoicing.listForClient({ id: "c1", role: "client" }, "m1");
+    expect(copy[0]!.lineItems.map((l) => l.description)).toContain("Proffer prep with CI-14 (J. Delgado)");
+    expect(JSON.stringify(copy)).not.toContain("highSensitivity");
+  });
+});
+
+describe("time a live bill rests on", () => {
+  it("can't be deleted until its line is off the draft, or the invoice is void", () => {
+    const s = setup();
+    const draft = s.invoicing.createDraft(attorney, "m1", {});
+    const billed = s.invoicing.addTimeFromBillingHours(attorney, "m1", draft.id, 25000);
+    let refusal: unknown;
+    try {
+      s.hours.deleteEntry(attorney, "m1", s.ordinary.id);
+    } catch (err) {
+      refusal = err;
+    }
+    expect(refusal).toBeInstanceOf(BillingHoursError);
+    expect((refusal as BillingHoursError).kind).toBe("conflict");
+    expect((refusal as Error).message).toMatch(new RegExp(`billed on invoice ${draft.number}`));
+    expect(s.store.get(s.ordinary.id)).toBeDefined();
+    // Off the draft, it can go.
+    s.invoicing.removeLineItem(attorney, "m1", draft.id, billed.lineItems.find((l) => l.sourceEntryId === s.ordinary.id)!.id);
+    s.hours.deleteEntry(attorney, "m1", s.ordinary.id);
+    expect(s.store.get(s.ordinary.id)).toBeUndefined();
+
+    // On a sent bill it stays until the bill is voided.
+    s.invoicing.send(attorney, "m1", draft.id);
+    expect(() => s.hours.deleteEntry(attorney, "m1", s.proffer.id)).toThrow(/billed on invoice/);
+    s.invoicing.void(attorney, "m1", draft.id, "Reissuing");
+    s.hours.deleteEntry(attorney, "m1", s.proffer.id);
+    expect(s.store.get(s.proffer.id)).toBeUndefined();
+  });
+
+  it("is unchanged without invoicing: a service built without invoices deletes as before", () => {
+    const auditLog = new AuditLog();
+    const store = new BillingHoursStore();
+    const hours = new BillingHoursService({ accessControl: new AccessControl(auditLog), store, auditLog });
+    const entry = hours.logHours(attorney, "m1", { date: "2026-11-20", hours: 1, description: "Call with client" });
+    hours.deleteEntry(attorney, "m1", entry.id);
+    expect(store.get(entry.id)).toBeUndefined();
+    expect(() => hours.deleteEntry(attorney, "m1", entry.id)).toThrow(BillingHoursError);
   });
 });
 
@@ -228,5 +326,25 @@ describe("over HTTP", () => {
     expect(marked.status).toBe(200);
     expect(await (await call(pat, "GET", "/api/billing-hours/matters/m1")).json()).toEqual([]);
     expect((await (await call(pia, "GET", "/api/billing-hours/matters/m1")).json()).length).toBe(3);
+  });
+
+  it("refuses deleting billed time as a conflict, and an unknown entry as not found", async () => {
+    const s = setup();
+    const auth = new AuthService();
+    auth.createUser({ username: "ada", password: "correct-horse", role: "attorney", actorId: "a1" });
+    server = createReviewServer(new ReviewGateService(new WorkProductStore()), auth, { billingHours: s.hours, invoicing: s.invoicing });
+    await new Promise<void>((resolve) => server!.listen(0, resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const ada = (
+      await fetch(`${base}/api/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: "ada", password: "correct-horse" }) })
+    ).headers
+      .get("set-cookie")!
+      .split(";")[0]!;
+    const draft = s.invoicing.createDraft(attorney, "m1", {});
+    s.invoicing.addTimeFromBillingHours(attorney, "m1", draft.id, 25000);
+    const refused = await fetch(`${base}/api/billing-hours/matters/m1/${s.ordinary.id}`, { method: "DELETE", headers: { Cookie: ada } });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toMatch(/billed on invoice/);
+    expect((await fetch(`${base}/api/billing-hours/matters/m1/hrs_999`, { method: "DELETE", headers: { Cookie: ada } })).status).toBe(404);
   });
 });

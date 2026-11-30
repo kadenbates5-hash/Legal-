@@ -550,6 +550,22 @@ design.
     edits and payments go through `authorize()`). That's read live from
     the entries (`billsRestrictedTime()`), so marking time already on a
     bill takes the bill in too.
+  - *The line keeps the mark when the entry is gone.* Reading the mark
+    only from the entry left a hole, found reviewing this: void the bill,
+    delete the restricted entry, and the bill was back in everyone's
+    Invoices list, its line still reading "Proffer prep with CI-14". A
+    line made from marked time now carries `highSensitivity` itself, and
+    marking an entry, or deleting a marked one, marks every line made
+    from it (`InvoiceStore.markLinesFromEntry()`, on a sent or void bill
+    too, since it changes nothing the bill says). The client's copy of
+    the bill doesn't carry the mark.
+  - *Time a live bill rests on can't be deleted.* A sent bill charging
+    for hours the timekeeping record no longer showed was possible from
+    the API, and the client-file export then lost the entry the bill
+    rests on. Deleting time on a draft or issued invoice is now a 409
+    naming the invoice: take the line off the draft, or void the bill,
+    first (`BillingHoursError`, with an unknown entry a 404). Time on a
+    void bill is free again, as it is for re-billing.
   - The client-file export keeps the entry's date and hours, which are
     what the bill rests on, but not its description
     (`timeEntriesWithheldForHighSensitivity`), and its notice says so.

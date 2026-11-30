@@ -830,7 +830,12 @@ const staffSchedule = new StaffScheduleService(state.staffSchedule, {
 });
 
 /** Backs the "Billing" panel: billable hours logged by lawyers/paralegals against a matter. */
-const billingHours = new BillingHoursService({ accessControl: state.accessControl, store: state.billingHours, auditLog: state.auditLog });
+const billingHours = new BillingHoursService({
+  accessControl: state.accessControl,
+  store: state.billingHours,
+  auditLog: state.auditLog,
+  invoices: state.invoices,
+});
 
 /**
  * TLS is terminated upstream by a reverse proxy/load balancer, not by this

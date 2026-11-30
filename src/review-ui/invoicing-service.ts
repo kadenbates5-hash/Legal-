@@ -278,6 +278,9 @@ export class InvoicingService {
         workedOn: entry.date,
         timekeeperId: entry.actorId,
         sourceEntryId: entry.id,
+        // The line repeats the entry's description, so it carries the
+        // mark itself and keeps it if the entry is later deleted.
+        highSensitivity: entry.highSensitivity === true,
       });
     }
     this.#audit(
@@ -691,10 +694,11 @@ export class InvoicingService {
   }
 
   /**
-   * An invoice billing time in the high-sensitivity tier (a line made
-   * from a marked time entry, read live, so marking time already on a
-   * bill takes the bill into the tier too). Its lines say what that work
-   * was, so staff outside the tier don't get it at all.
+   * An invoice billing time in the high-sensitivity tier: a line marked
+   * as repeating it, or one whose time entry is marked now (read live, so
+   * marking time already on a bill takes the bill into the tier too). Its
+   * lines say what that work was, so staff outside the tier don't get it
+   * at all.
    */
   #isRestricted(invoice: Invoice): boolean {
     return billsRestrictedTime(invoice.lineItems, this.#billingHours);
@@ -766,7 +770,12 @@ export class InvoicingService {
     return this.#store
       .listByMatter(matterId)
       .filter((invoice) => invoice.status !== "draft")
-      .map((invoice) => this.#view(invoice));
+      .map((invoice) => {
+        // The tier is about who on staff reads a line. It's the firm's
+        // own bookkeeping, not something the client's copy says.
+        const view = this.#view(invoice);
+        return { ...view, lineItems: view.lineItems.map(({ highSensitivity: _restricted, ...line }) => line) };
+      });
   }
 
   /** The exact document that was emailed — see `preview()`'s staff-facing counterpart. */

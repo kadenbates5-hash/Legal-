@@ -31,12 +31,33 @@ export interface BillingHoursEntry {
 
 /**
  * Whether any of these invoice lines bills time in the high-sensitivity
- * tier. Read live from the entries, so marking time that's already on a
- * bill takes the bill into the tier too: its lines repeat the entries'
- * descriptions.
+ * tier: a line marked itself (it was made from marked time, or its entry
+ * was marked or deleted since), or one whose entry is marked now. Read
+ * live from the entries too, so marking time that's already on a bill
+ * takes the bill into the tier even where nothing stamped its lines. The
+ * line's own mark is what survives the entry being deleted: the line
+ * still repeats the description.
  */
-export function billsRestrictedTime(lines: readonly { sourceEntryId?: string | undefined }[], store: BillingHoursStore): boolean {
-  return lines.some((l) => l.sourceEntryId !== undefined && store.get(l.sourceEntryId)?.highSensitivity === true);
+export function billsRestrictedTime(
+  lines: readonly { sourceEntryId?: string | undefined; highSensitivity?: true | undefined }[],
+  store?: BillingHoursStore,
+): boolean {
+  return lines.some(
+    (l) => l.highSensitivity === true || (store !== undefined && l.sourceEntryId !== undefined && store.get(l.sourceEntryId)?.highSensitivity === true),
+  );
+}
+
+/**
+ * A refused change to logged time. `conflict` is the record saying no
+ * (the time is on a bill), `not_found` an entry that isn't there.
+ */
+export class BillingHoursError extends Error {
+  readonly kind: "not_found" | "conflict";
+  constructor(message: string, kind: "not_found" | "conflict") {
+    super(message);
+    this.name = "BillingHoursError";
+    this.kind = kind;
+  }
 }
 
 export class BillingHoursStore {

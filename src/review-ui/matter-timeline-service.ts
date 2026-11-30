@@ -238,7 +238,7 @@ export class MatterTimelineService {
       for (const invoice of this.#invoices?.listByMatter(matterId) ?? []) {
         // An invoice billing time in the tier is left out of the Invoices
         // panel for anyone outside it, and so off this list too.
-        if (this.#billingHours && !seesTier && billsRestrictedTime(invoice.lineItems, this.#billingHours)) continue;
+        if (!seesTier && billsRestrictedTime(invoice.lineItems, this.#billingHours)) continue;
         items.push({ at: invoice.createdAt, kind: "invoice", title: `Invoice ${invoice.number} drafted`, detail: undefined, panel: "invoices" });
         if (invoice.sentAt) {
           const total = this.#invoices!.totals(invoice.id).subtotalCents;
